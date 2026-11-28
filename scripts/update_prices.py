@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Relevé des cours du CAC 40 pour le Simulateur PEA (exécuté par GitHub Actions).
+"""Relevé des cours pour le Simulateur PEA (exécuté par GitHub Actions).
+
+Valeurs suivies : scripts/universe.json (CAC 40, grandes valeurs européennes, ETF éligibles au PEA).
 
     python3 scripts/update_prices.py daily
         Historique de 2 ans (clôtures ajustées des divisions) et ouverture / plus haut / plus bas
         des 40 dernières séances -> site/data/history.json
+        Une valeur momentanément indisponible garde ses anciennes données (ou est omise) au lieu
+        de bloquer toute la mise à jour.
 
     python3 scripts/update_prices.py live [--force]
         Dernier cours de chaque valeur pendant la séance -> site/data/live.json
+        Une requête groupée (v7/quote) pour toutes les valeurs, avec repli valeur par valeur.
         Sans --force, ne fait rien hors séance.
 
 Source : Yahoo Finance (cours différés d'environ 15 minutes). Les serveurs de GitHub étant souvent
@@ -31,6 +36,10 @@ UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
 N_DAYS = 504          # environ 2 ans de séances
 N_OHLC = 40           # séances avec ouverture / plus haut / plus bas (exécution des ordres en attente)
+MAX_FAIL = 0.25       # au-delà de 25 % de valeurs en échec, l'ancien historique est conservé
+MIN_LIVE = 0.85       # relevé publié si au moins 85 % des valeurs ont un cours
+QUOTE_FIELDS = ('symbol,regularMarketPrice,regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,'
+                'regularMarketPreviousClose,regularMarketTime')
 UNITS = [1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001]
 
 
@@ -147,6 +156,30 @@ class Yahoo:
         self.fails += 1
         raise RuntimeError(f'{sym} : {err}')
 
+    def quotes(self, syms, size=40):
+        """Derniers cours groupés (v7/finance/quote, crumb obligatoire) : {symbole: résultat}."""
+        out = {}
+        if not self.crumb:
+            return out
+        for i in range(0, len(syms), size):
+            params = {'symbols': ','.join(syms[i:i + size]), 'formatted': 'false', 'lang': 'fr-FR',
+                      'region': 'FR', 'fields': QUOTE_FIELDS, 'crumb': self.crumb}
+            for attempt in range(2):
+                host = 'query1' if attempt == 0 else 'query2'
+                try:
+                    code, text = self._get(f'https://{host}.finance.yahoo.com/v7/finance/quote?{urllib.parse.urlencode(params)}')
+                    if code == 200:
+                        for r in (json.loads(text).get('quoteResponse') or {}).get('result') or []:
+                            if r.get('symbol'):
+                                out[r['symbol']] = r
+                        break
+                    log(f'Cours groupés {host} : HTTP {code} {text[:100]!r}')
+                except Exception as e:
+                    log(f'Cours groupés {host} : {e}')
+                time.sleep(1.5)
+            time.sleep(0.3)
+        return out
+
 
 def daily_bars(res):
     """Date de Paris -> (ouverture, plus haut, plus bas, clôture)."""
@@ -179,6 +212,47 @@ def write_json(name, data):
 
 
 # ---------- historique ----------
+def load_previous():
+    try:
+        with open(os.path.join(DATA, 'history.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def previous_series(old, sym, dates, odates):
+    """Anciennes données d'une valeur, recalées sur le nouveau calendrier (dernier cours prolongé)."""
+    if not old:
+        return None
+    st = next((x for x in old.get('stocks', []) if x.get('s') == sym), None)
+    if not st or len(st.get('c', [])) != len(old.get('dates', [])):
+        return None
+    m = dict(zip(old['dates'], st['c']))
+    closes, prev = [], None
+    for d in dates:
+        prev = m.get(d, prev)
+        closes.append(prev)
+    first = next((x for x in closes if x is not None), None)
+    if first is None or sum(x is None for x in closes) > 30:
+        return None
+    closes = [first if x is None else x for x in closes]
+    o = old.get('ohlc') or {}
+    om = dict(zip(o.get('dates', []), (o.get('s') or {}).get(sym) or []))
+    return closes, [om.get(d) for d in odates], st.get('u'), old.get('asOf')
+
+
+def series(bars, dates):
+    closes, prev = [], None
+    for d in dates:
+        if d in bars:
+            prev = bars[d][3]
+        closes.append(prev)
+    first = next((x for x in closes if x is not None), None)
+    if first is None or sum(x is None for x in closes) > 30:
+        return None
+    return [first if x is None else x for x in closes]
+
+
 def daily(yf):
     now = datetime.datetime.now(PARIS)
     today = now.date()
@@ -196,31 +270,38 @@ def daily(yf):
         log(f'::warning::Historique trop court ({len(dates)} séances), fichier conservé')
         return
     odates = dates[-N_OHLC:]
-    stocks, ohlc = [], {}
+    old = load_previous()
+    stocks, ohlc, failed, reused = [], {}, [], []
     for meta in UNIVERSE['stocks']:
         time.sleep(0.4)
+        sym = meta['s']
         try:
-            bars = daily_bars(yf.chart(meta['s'], '2y'))
+            bars = daily_bars(yf.chart(sym, '2y'))
+            closes = series(bars, dates)
+            if closes is None:
+                raise RuntimeError(f'{sym} : données incomplètes')
         except RuntimeError as e:
-            log(f'::warning::Historique non mis à jour ({e}), fichier conservé')
-            return
-        closes, prev = [], None
-        for d in dates:
-            if d in bars:
-                prev = bars[d][3]
-            closes.append(prev)
-        missing = sum(x is None for x in closes)
-        first = next((x for x in closes if x is not None), None)
-        if first is None or missing > 30:
-            log(f'::warning::{meta["s"]} : données incomplètes, fichier conservé')
-            return
-        closes = [first if x is None else x for x in closes]
+            failed.append(str(e))
+            prev = previous_series(old, sym, dates, odates)
+            if prev:
+                closes, orows, unit, as_of = prev
+                unit = unit or tick_unit(closes)
+                dec = 3 if unit < 0.01 else 2
+                stocks.append({**meta, 'u': unit, 'c': [round(x, dec) for x in closes], 'stale': as_of})
+                ohlc[sym] = orows
+                reused.append(sym)
+            continue
         unit = tick_unit(closes)
         dec = 3 if unit < 0.01 else 2
         stocks.append({**meta, 'u': unit, 'c': [round(x, dec) for x in closes]})
-        ohlc[meta['s']] = [[round(v, dec) for v in bars[d]] if d in bars else None for d in odates]
+        ohlc[sym] = [[round(v, dec) for v in bars[d]] if d in bars else None for d in odates]
+    if len(failed) > MAX_FAIL * len(UNIVERSE['stocks']):
+        log(f'::warning::Historique non mis à jour : {len(failed)} valeurs en échec ({failed[:4]}), fichier conservé')
+        return
+    if failed:
+        log(f'::warning::{len(failed)} valeur(s) en échec, anciennes données reprises pour {reused or "aucune"} : {failed[:6]}')
     data = {
-        'v': 2,
+        'v': 3,
         'source': 'Yahoo Finance (cours de clôture quotidiens, ajustés des divisions)',
         'generatedAt': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'asOf': dates[-1],
@@ -230,50 +311,93 @@ def daily(yf):
         'stocks': stocks,
         'ohlc': {'dates': odates, 's': ohlc},
     }
+    i2 = UNIVERSE.get('index2')
+    if i2:
+        try:
+            c2 = series(daily_bars(yf.chart(i2['s'], '2y')), dates)
+            if c2:
+                data['index2'] = {'s': i2['s'], 'n': i2['n'], 'c': [round(x, 2) for x in c2]}
+        except RuntimeError as e:
+            log(f'::warning::{i2["n"]} indisponible : {e}')
     write_json('history.json', data)
     log(f'Historique : {len(dates)} séances, {dates[0]} -> {dates[-1]}, {len(stocks)} valeurs')
 
 
 # ---------- cours de la séance ----------
+def _raw(r, k):
+    v = r.get(k)
+    return v.get('raw') if isinstance(v, dict) else v
+
+
+def rec_from_quote(r):
+    """[dernier, ouverture, plus haut, plus bas, clôture précédente, horodatage] depuis v7/quote."""
+    p, ts = _raw(r, 'regularMarketPrice'), _raw(r, 'regularMarketTime')
+    if not p or not ts:
+        return None
+    o, h, l, pc = (_raw(r, k) for k in ('regularMarketOpen', 'regularMarketDayHigh', 'regularMarketDayLow', 'regularMarketPreviousClose'))
+    rec = [round(p, 4), round(o, 4), round(max(h, p), 4), round(min(l, p), 4)] if (o and h and l) else [round(p, 4), None, None, None]
+    return rec + [round(pc, 4) if pc else None, int(ts)]
+
+
+def rec_from_chart(res):
+    meta = res.get('meta') or {}
+    bars = daily_bars(res)
+    days = sorted(bars)
+    price, ts = meta.get('regularMarketPrice'), meta.get('regularMarketTime')
+    if not price or not ts or not days:
+        return None
+    session = datetime.datetime.fromtimestamp(ts, PARIS).date().isoformat()
+    if days[-1] == session:
+        o, h, l, _ = bars[days[-1]]
+        prev = bars[days[-2]][3] if len(days) > 1 else meta.get('chartPreviousClose')
+        rec = [round(price, 4), round(o, 4), round(max(h, price), 4), round(min(l, price), 4)]
+    else:  # pas encore de barre pour cette séance
+        prev = bars[days[-1]][3]
+        rec = [round(price, 4), None, None, None]
+    return rec + [round(prev, 4) if prev else None, int(ts)]
+
+
 def live(yf, force):
     now = datetime.datetime.now(PARIS)
     today = now.date()
     minute = now.hour * 60 + now.minute
-    quotes, errors, idx = {}, [], None
-    for sym in [UNIVERSE['index']['s']] + [m['s'] for m in UNIVERSE['stocks']]:
+    idx_sym = UNIVERSE['index']['s']
+    i2 = (UNIVERSE.get('index2') or {}).get('s')
+    stock_syms = [m['s'] for m in UNIVERSE['stocks']]
+    syms = [idx_sym] + ([i2] if i2 else []) + stock_syms
+    recs, errors = {}, []
+    for sym, r in yf.quotes(syms).items():
+        rec = rec_from_quote(r)
+        if rec:
+            recs[sym] = rec
+    via_batch = sum(x in recs for x in stock_syms)
+    missing = [x for x in syms if x not in recs]
+    if len(missing) > 25 and via_batch:
+        missing = [x for x in missing if x in (idx_sym, i2)] + [x for x in missing if x not in (idx_sym, i2)][:25]
+    for sym in missing:
         time.sleep(0.25)
         try:
-            res = yf.chart(sym, '5d')
+            rec = rec_from_chart(yf.chart(sym, '5d'))
         except RuntimeError as e:
             errors.append(str(e))
             if yf.fails >= 4:
                 break
             continue
-        meta = res.get('meta') or {}
-        bars = daily_bars(res)
-        days = sorted(bars)
-        price, ts = meta.get('regularMarketPrice'), meta.get('regularMarketTime')
-        if not price or not ts or not days:
-            errors.append(f'{sym} : réponse incomplète')
-            continue
-        session = datetime.datetime.fromtimestamp(ts, PARIS).date().isoformat()
-        if days[-1] == session:
-            o, h, l, _ = bars[days[-1]]
-            prev = bars[days[-2]][3] if len(days) > 1 else meta.get('chartPreviousClose')
-            rec = [round(price, 4), round(o, 4), round(max(h, price), 4), round(min(l, price), 4)]
-        else:  # pas encore de barre pour cette séance
-            prev = bars[days[-1]][3]
-            rec = [round(price, 4), None, None, None]
-        rec += [round(prev, 4) if prev else None, int(ts)]
-        if sym == UNIVERSE['index']['s']:
-            idx = rec
+        if rec:
+            recs[sym] = rec
         else:
-            quotes[sym] = rec
-    if len(quotes) < 35 or idx is None:
-        log(f'::warning::Relevé incomplet ({len(quotes)} valeurs) : {errors[:4]}')
+            errors.append(f'{sym} : réponse incomplète')
+    idx = recs.get(idx_sym)
+    quotes = {x: recs[x] for x in stock_syms if x in recs}
+    if len(quotes) < MIN_LIVE * len(stock_syms) or idx is None:
+        log(f'::warning::Relevé incomplet ({len(quotes)}/{len(stock_syms)} valeurs) : {errors[:4]}')
         output('publier', 'oui' if force else 'non')
         return
-    session = max(datetime.datetime.fromtimestamp(r[5], PARIS).date().isoformat() for r in quotes.values())
+    day = lambda r: datetime.datetime.fromtimestamp(r[5], PARIS).date().isoformat()
+    session = max(day(r) for r in quotes.values())
+    for r in list(quotes.values()) + [idx] + ([recs[i2]] if i2 in recs else []):
+        if day(r) != session:  # place fermée ce jour-là (jour férié local) : pas de barre pour la séance
+            r[1] = r[2] = r[3] = None
     is_open = is_trading_day(today) and 9 * 60 <= minute < close_minute(today) + 5 and session == today.isoformat()
     data = {
         'v': 1,
@@ -285,10 +409,13 @@ def live(yf, force):
         'q': quotes,
         'src': 'Yahoo Finance',
     }
+    if i2 in recs:
+        data['idx2'] = recs[i2]
     write_json('live.json', data)
     if errors:
-        log(f'::warning::Valeurs manquantes : {errors}')
-    log(f'Cours : séance {session}, {"ouverte" if is_open else "fermée"}, CAC 40 {idx[0]}, {len(quotes)} valeurs')
+        log(f'::warning::Valeurs manquantes : {errors[:10]}')
+    log(f'Cours : séance {session}, {"ouverte" if is_open else "fermée"}, CAC 40 {idx[0]}, '
+        f'{len(quotes)}/{len(stock_syms)} valeurs ({via_batch} par requête groupée)')
     output('publier', 'oui')
 
 
