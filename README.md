@@ -18,6 +18,24 @@ Application web installable sur iPhone pour s'entraîner à passer des ordres fi
 - **Ordres** : au marché, à cours limité ou stop, validité jour / à révocation / date, avis d'opéré détaillé, export CSV des mouvements.
 - **Sauvegarde** : copies automatiques sur l'appareil, export et import d'un fichier JSON (Fichiers, iCloud Drive). La version Claude de l'app peut copier ses portefeuilles pour les importer ici.
 
+## Robot de trading
+
+Un portefeuille peut être confié à un robot : **Signaux → Robot de trading**, ou **Mes portefeuilles → Lancer un robot de trading**.
+
+- Grandes valeurs uniquement (CAC 40, ou CAC 40 + Europe), sans levier, 4, 6 ou 8 lignes à parts égales.
+- Décision à la clôture du dernier jour de bourse de la semaine (du mois pour la stratégie défensive) ; ordres au marché exécutés à l'ouverture suivante, avec le courtage et les taxes de Saxo. Le robot travaille même app fermée : ses décisions sont rejouées à l'ouverture suivante de l'app, avec les cours de chaque séance.
+- Avant de le lancer, une simulation sur les cinq dernières années (`data/long.json`, six ans de clôtures régénérés chaque semaine) compare les quatre stratégies au CAC 40 ou à l'Euro Stoxx 50 et à l'univers équipondéré.
+- Pause à tout moment (les ordres en attente du robot sont annulés et le portefeuille redevient manuel), reprise ou arrêt dans les réglages du portefeuille.
+
+| Stratégie | Achat | Vente | Rythme |
+|---|---|---|---|
+| Momentum (recommandée) | parmi les N premières selon la hausse sur 12 mois hors dernier mois, divisée par la volatilité ; cours au-dessus de la MM200 ; aucun achat si l'indice est sous sa MM200 | sortie des 2N premières, ou cours sous 98 % de la MM200 | hebdomadaire |
+| Tendance | MM50 au-dessus de la MM200, cours au-dessus de la MM200, hausse sur 6 mois ; les plus fortes d'abord | cours sous 98 % de la MM200, ou MM50 repassée sous la MM200 | hebdomadaire |
+| Défensive | parmi les N moins volatiles sur un an, cours au-dessus de la MM200 | hors des 2N moins volatiles, ou cours sous 97 % de la MM200 | mensuel |
+| Score du simulateur | score de l'onglet Signaux ≥ +25, pente positive, cours au-dessus de la MM200 | score ≤ −25, ou cours sous 98 % de la MM200 | hebdomadaire |
+
+Achat seulement en tête de classement mais conservation tant que la valeur reste dans le double du classement : c'est la technique la plus efficace pour limiter les frais de rotation (Novy-Marx et Velikov, 2016). Limites de la simulation : les valeurs testées sont les grandes capitalisations d'aujourd'hui (biais du survivant), les dividendes ne sont pas comptés et l'exécution est simulée au cours de clôture du lendemain de la décision. Ce n'est pas un conseil en investissement.
+
 ## Reprendre son PEA réel
 
 Pour partir du même point que le vrai portefeuille, même marché fermé : à la création d'un portefeuille, choisir **« Mon PEA réel »** (ou, pour un portefeuille existant, Réglages → **Saisir mes positions réelles**), puis renseigner :
@@ -66,7 +84,7 @@ Achat fort ≥ +60, achat ≥ +25, alléger ≤ −25, vente ≤ −60. Ce sont 
 
 - Source : Yahoo Finance, cours différés d'environ 15 minutes.
 - `.github/workflows/cours.yml` : un relevé toutes les 15 minutes pendant la séance (du lundi au vendredi), l'historique de clôture chaque soir, puis la publication du site sur GitHub Pages.
-- `scripts/update_prices.py` : le relevé. En séance, une seule requête groupée pour toutes les valeurs ; une valeur momentanément indisponible garde ses anciennes données au lieu de bloquer la mise à jour.
+- `scripts/update_prices.py` : le relevé (et, chaque semaine, `data/long.json` pour la simulation du robot). En séance, une seule requête groupée pour toutes les valeurs ; une valeur momentanément indisponible garde ses anciennes données au lieu de bloquer la mise à jour.
 - `scripts/universe.json` : la liste des valeurs suivies et leurs caractéristiques.
 
 ### Ajouter une valeur

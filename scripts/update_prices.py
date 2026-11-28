@@ -9,6 +9,9 @@ Valeurs suivies : scripts/universe.json (CAC 40, grandes valeurs européennes, E
         Une valeur momentanément indisponible garde ses anciennes données (ou est omise) au lieu
         de bloquer toute la mise à jour.
 
+        Une fois par semaine (ou si le fichier manque) : clôtures quotidiennes sur 6 ans des actions et
+        des indices -> site/data/long.json, utilisé par la simulation du robot de trading.
+
     python3 scripts/update_prices.py live [--force]
         Dernier cours de chaque valeur pendant la séance -> site/data/live.json
         Une requête groupée (v7/quote) pour toutes les valeurs, avec repli valeur par valeur.
@@ -35,6 +38,8 @@ PARIS = ZoneInfo('Europe/Paris')
 UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
 N_DAYS = 504          # environ 2 ans de séances
+LONG_YEARS = 6        # historique long pour la simulation du robot (actions et indices)
+LONG_EVERY = 6        # jours entre deux régénérations de long.json
 N_OHLC = 40           # séances avec ouverture / plus haut / plus bas (exécution des ordres en attente)
 MAX_FAIL = 0.25       # au-delà de 25 % de valeurs en échec, l'ancien historique est conservé
 MIN_LIVE = 0.85       # relevé publié si au moins 85 % des valeurs ont un cours
@@ -132,7 +137,11 @@ class Yahoo:
     def chart(self, sym, rng):
         if self.fails >= 4:
             raise RuntimeError('Yahoo refuse les requêtes depuis ce serveur')
-        params = {'range': rng, 'interval': '1d', 'includePrePost': 'false'}
+        if rng.endswith('y') and int(rng[:-1]) > 5:  # période sur mesure (Yahoo ne propose que 5y puis 10y)
+            now = int(time.time())
+            params = {'period1': now - int(int(rng[:-1]) * 365.25 * 86400), 'period2': now, 'interval': '1d', 'includePrePost': 'false'}
+        else:
+            params = {'range': rng, 'interval': '1d', 'includePrePost': 'false'}
         if self.crumb:
             params['crumb'] = self.crumb
         err = None
@@ -241,6 +250,33 @@ def previous_series(old, sym, dates, odates):
     return closes, [om.get(d) for d in odates], st.get('u'), old.get('asOf')
 
 
+def long_due():
+    try:
+        with open(os.path.join(DATA, 'long.json'), encoding='utf-8') as f:
+            as_of = json.load(f).get('asOf', '')
+        age = (datetime.date.today() - datetime.date.fromisoformat(as_of)).days
+        return age >= LONG_EVERY
+    except Exception:
+        return True
+
+
+def load_long():
+    try:
+        with open(os.path.join(DATA, 'long.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def long_series(bars, ldates):
+    out, prev = [], None
+    for d in ldates:
+        if d in bars:
+            prev = bars[d][3]
+        out.append(prev)
+    return out
+
+
 def series(bars, dates):
     closes, prev = [], None
     for d in dates:
@@ -257,26 +293,31 @@ def daily(yf):
     now = datetime.datetime.now(PARIS)
     today = now.date()
     in_session = is_trading_day(today) and now.hour * 60 + now.minute < close_minute(today) + 10
+    do_long = long_due() or '--long' in sys.argv
+    rng = f'{LONG_YEARS}y' if do_long else '2y'
     try:
-        idx_bars = daily_bars(yf.chart(UNIVERSE['index']['s'], '2y'))
+        idx_bars = daily_bars(yf.chart(UNIVERSE['index']['s'], rng))
     except RuntimeError as e:
         log(f'::warning::Historique non mis à jour : {e}')
         return
     dates = sorted(idx_bars)
     if in_session and dates and dates[-1] == today.isoformat():
         dates = dates[:-1]  # séance en cours : pas encore de clôture définitive
+    ldates = dates
     dates = dates[-N_DAYS:]
     if len(dates) < 400:
         log(f'::warning::Historique trop court ({len(dates)} séances), fichier conservé')
         return
     odates = dates[-N_OHLC:]
     old = load_previous()
+    old_long = load_long() if do_long else None
     stocks, ohlc, failed, reused = [], {}, [], []
+    lser = {}
     for meta in UNIVERSE['stocks']:
         time.sleep(0.4)
         sym = meta['s']
         try:
-            bars = daily_bars(yf.chart(sym, '2y'))
+            bars = daily_bars(yf.chart(sym, rng))
             closes = series(bars, dates)
             if closes is None:
                 raise RuntimeError(f'{sym} : données incomplètes')
@@ -290,11 +331,20 @@ def daily(yf):
                 stocks.append({**meta, 'u': unit, 'c': [round(x, dec) for x in closes], 'stale': as_of})
                 ohlc[sym] = orows
                 reused.append(sym)
+                if do_long and old_long and sym in (old_long.get('s') or {}) and meta.get('g') != 'etf':
+                    m = dict(zip(old_long['dates'], old_long['s'][sym]))
+                    prev_v, ls = None, []
+                    for d in ldates:
+                        prev_v = m.get(d, prev_v)
+                        ls.append(prev_v)
+                    lser[sym] = ls
             continue
         unit = tick_unit(closes)
         dec = 3 if unit < 0.01 else 2
         stocks.append({**meta, 'u': unit, 'c': [round(x, dec) for x in closes]})
         ohlc[sym] = [[round(v, dec) for v in bars[d]] if d in bars else None for d in odates]
+        if do_long and meta.get('g') != 'etf':
+            lser[sym] = [None if v is None else round(v, dec) for v in long_series(bars, ldates)]
     if len(failed) > MAX_FAIL * len(UNIVERSE['stocks']):
         log(f'::warning::Historique non mis à jour : {len(failed)} valeurs en échec ({failed[:4]}), fichier conservé')
         return
@@ -312,15 +362,30 @@ def daily(yf):
         'ohlc': {'dates': odates, 's': ohlc},
     }
     i2 = UNIVERSE.get('index2')
+    l2 = None
     if i2:
         try:
-            c2 = series(daily_bars(yf.chart(i2['s'], '2y')), dates)
+            b2 = daily_bars(yf.chart(i2['s'], rng))
+            c2 = series(b2, dates)
             if c2:
                 data['index2'] = {'s': i2['s'], 'n': i2['n'], 'c': [round(x, 2) for x in c2]}
+            if do_long:
+                l2 = long_series(b2, ldates)
         except RuntimeError as e:
             log(f'::warning::{i2["n"]} indisponible : {e}')
     write_json('history.json', data)
     log(f'Historique : {len(dates)} séances, {dates[0]} -> {dates[-1]}, {len(stocks)} valeurs')
+    if do_long and len(ldates) > 1000 and len(lser) >= 0.75 * sum(m.get('g') != 'etf' for m in UNIVERSE['stocks']):
+        long = {'v': 1, 'asOf': ldates[-1], 'dates': ldates,
+                'index': {'s': UNIVERSE['index']['s'], 'c': [round(idx_bars[d][3], 2) for d in ldates]},
+                's': lser}
+        if l2 and any(v is not None for v in l2):
+            first = next(v for v in l2 if v is not None)
+            long['index2'] = {'s': i2['s'], 'c': [round(first if v is None else v, 2) for v in l2]}
+        write_json('long.json', long)
+        log(f'Historique long : {len(ldates)} séances, {ldates[0]} -> {ldates[-1]}, {len(lser)} actions')
+    elif do_long:
+        log(f'::warning::Historique long non régénéré ({len(ldates)} séances, {len(lser)} actions)')
 
 
 # ---------- cours de la séance ----------

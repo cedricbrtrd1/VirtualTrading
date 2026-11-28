@@ -49,6 +49,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add site/data/history.json
+          if [ -f site/data/long.json ]; then git add site/data/long.json; fi
           if git diff --cached --quiet; then
             echo "Historique inchangé"
           else
