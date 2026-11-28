@@ -18,6 +18,16 @@ Application web installable sur iPhone pour s'entraîner à passer des ordres fi
 - **Ordres** : au marché, à cours limité ou stop, validité jour / à révocation / date, avis d'opéré détaillé, export CSV des mouvements.
 - **Sauvegarde** : export et import d'un fichier JSON (Fichiers, iCloud Drive). La version Claude de l'app peut copier ses portefeuilles pour les importer ici.
 
+## Reprendre son PEA réel
+
+Pour partir du même point que le vrai portefeuille, même marché fermé : à la création d'un portefeuille, choisir **« Mon PEA réel »** (ou, pour un portefeuille existant, Réglages → **Saisir mes positions réelles**), puis renseigner :
+
+- chaque ligne (valeur, quantité, prix de revient unitaire affiché par Saxo), reprise **sans courtage ni TTF** ;
+- les espèces disponibles ;
+- le **montant total réellement versé** sur le PEA : l'écart avec la valeur actuelle devient la performance de départ (gains et pertes déjà réalisés), et le plafond de 150 000 € en tient compte.
+
+La case **« PEA ouvert depuis plus de 5 ans »** des réglages indique si les retraits sont possibles sans clôture.
+
 ## Frais simulés (Saxo Banque, PEA)
 
 | Élément | Règle appliquée |

@@ -9,7 +9,9 @@
         Dernier cours de chaque valeur pendant la séance -> site/data/live.json
         Sans --force, ne fait rien hors séance.
 
-Source : Yahoo Finance (cours différés d'environ 15 minutes). Bibliothèque standard uniquement.
+Source : Yahoo Finance (cours différés d'environ 15 minutes). Les serveurs de GitHub étant souvent
+refusés par Yahoo, les requêtes passent par curl_cffi (empreinte de navigateur) avec cookie et
+« crumb » quand la bibliothèque est installée, sinon par urllib.
 Écrit « publier=oui|non » dans $GITHUB_OUTPUT pour décider de la publication du site.
 """
 import datetime
@@ -25,8 +27,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, 'site', 'data')
 UNIVERSE = json.load(open(os.path.join(ROOT, 'scripts', 'universe.json'), encoding='utf-8'))
 PARIS = ZoneInfo('Europe/Paris')
-UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
-      '(KHTML, like Gecko) Version/18.0 Safari/605.1.15')
+UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
 N_DAYS = 504          # environ 2 ans de séances
 N_OHLC = 40           # séances avec ouverture / plus haut / plus bas (exécution des ordres en attente)
 UNITS = [1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001]
@@ -73,27 +75,77 @@ def close_minute(d):
     return 14 * 60 + 5 if (d.month == 12 and d.day in (24, 31)) else 17 * 60 + 30
 
 
-# ---------- Yahoo Finance ----------
-def fetch(sym, rng):
-    q = urllib.parse.quote(sym)
-    err = None
-    for attempt in range(4):
-        host = 'query1' if attempt % 2 == 0 else 'query2'
-        url = (f'https://{host}.finance.yahoo.com/v8/finance/chart/{q}'
-               f'?range={rng}&interval=1d&includePrePost=false')
+# ---------- client HTTP Yahoo ----------
+class Yahoo:
+    def __init__(self):
+        self.crumb = None
+        self.kind = 'urllib'
+        self.fails = 0
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept': 'application/json',
-                                                       'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8'})
-            with urllib.request.urlopen(req, timeout=25) as r:
-                j = json.loads(r.read().decode('utf-8'))
-            res = (j.get('chart') or {}).get('result') or []
-            if res:
-                return res[0]
-            err = (j.get('chart') or {}).get('error')
-        except Exception as e:  # réseau, quota (429), JSON invalide
-            err = e
-        time.sleep(1.5 + 2 * attempt)
-    raise RuntimeError(f'{sym} : {err}')
+            from curl_cffi import requests as creq  # empreinte TLS d'un vrai navigateur
+            self.s = creq.Session(impersonate='chrome')
+            self.kind = 'curl_cffi'
+        except Exception:
+            import http.cookiejar
+            self.s = None
+            self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self._warm_up()
+        log(f'Client : {self.kind}, crumb {"obtenu" if self.crumb else "absent"}')
+
+    def _get(self, url, timeout=25):
+        if self.s is not None:
+            r = self.s.get(url, timeout=timeout, headers={'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8'})
+            return r.status_code, r.text
+        req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept': '*/*', 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8'})
+        try:
+            with self.opener.open(req, timeout=timeout) as r:
+                return r.status, r.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode('utf-8', 'replace')
+
+    def _warm_up(self):
+        for url in ('https://fc.yahoo.com', 'https://finance.yahoo.com/'):
+            try:
+                self._get(url, timeout=15)
+            except Exception as e:
+                log(f'Préchauffage {url} : {e}')
+        for host in ('query1', 'query2'):
+            try:
+                code, text = self._get(f'https://{host}.finance.yahoo.com/v1/test/getcrumb', timeout=15)
+                text = text.strip()
+                if code == 200 and text and len(text) < 40 and '<' not in text and '{' not in text:
+                    self.crumb = text
+                    return
+                log(f'Crumb {host} : HTTP {code} {text[:80]!r}')
+            except Exception as e:
+                log(f'Crumb {host} : {e}')
+
+    def chart(self, sym, rng):
+        if self.fails >= 4:
+            raise RuntimeError('Yahoo refuse les requêtes depuis ce serveur')
+        params = {'range': rng, 'interval': '1d', 'includePrePost': 'false'}
+        if self.crumb:
+            params['crumb'] = self.crumb
+        err = None
+        for attempt in range(3):
+            host = 'query1' if attempt % 2 == 0 else 'query2'
+            url = f'https://{host}.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?{urllib.parse.urlencode(params)}'
+            try:
+                code, text = self._get(url)
+                if code == 200:
+                    j = json.loads(text)
+                    res = (j.get('chart') or {}).get('result') or []
+                    if res:
+                        self.fails = 0
+                        return res[0]
+                    err = (j.get('chart') or {}).get('error')
+                else:
+                    err = f'HTTP {code} {text[:120]!r}'
+            except Exception as e:
+                err = e
+            time.sleep(1 + 2 * attempt)
+        self.fails += 1
+        raise RuntimeError(f'{sym} : {err}')
 
 
 def daily_bars(res):
@@ -127,12 +179,12 @@ def write_json(name, data):
 
 
 # ---------- historique ----------
-def daily():
+def daily(yf):
     now = datetime.datetime.now(PARIS)
     today = now.date()
     in_session = is_trading_day(today) and now.hour * 60 + now.minute < close_minute(today) + 10
     try:
-        idx_bars = daily_bars(fetch(UNIVERSE['index']['s'], '2y'))
+        idx_bars = daily_bars(yf.chart(UNIVERSE['index']['s'], '2y'))
     except RuntimeError as e:
         log(f'::warning::Historique non mis à jour : {e}')
         return
@@ -148,7 +200,7 @@ def daily():
     for meta in UNIVERSE['stocks']:
         time.sleep(0.4)
         try:
-            bars = daily_bars(fetch(meta['s'], '2y'))
+            bars = daily_bars(yf.chart(meta['s'], '2y'))
         except RuntimeError as e:
             log(f'::warning::Historique non mis à jour ({e}), fichier conservé')
             return
@@ -183,22 +235,19 @@ def daily():
 
 
 # ---------- cours de la séance ----------
-def live(force):
+def live(yf, force):
     now = datetime.datetime.now(PARIS)
     today = now.date()
     minute = now.hour * 60 + now.minute
-    window = is_trading_day(today) and 8 * 60 + 58 <= minute <= close_minute(today) + 25
-    if not window and not force:
-        log('Hors séance : rien à publier')
-        output('publier', 'non')
-        return
     quotes, errors, idx = {}, [], None
     for sym in [UNIVERSE['index']['s']] + [m['s'] for m in UNIVERSE['stocks']]:
         time.sleep(0.25)
         try:
-            res = fetch(sym, '5d')
+            res = yf.chart(sym, '5d')
         except RuntimeError as e:
             errors.append(str(e))
+            if yf.fails >= 4:
+                break
             continue
         meta = res.get('meta') or {}
         bars = daily_bars(res)
@@ -221,7 +270,7 @@ def live(force):
         else:
             quotes[sym] = rec
     if len(quotes) < 35 or idx is None:
-        log(f'::warning::Relevé incomplet ({len(quotes)} valeurs) : {errors[:5]}')
+        log(f'::warning::Relevé incomplet ({len(quotes)} valeurs) : {errors[:4]}')
         output('publier', 'oui' if force else 'non')
         return
     session = max(datetime.datetime.fromtimestamp(r[5], PARIS).date().isoformat() for r in quotes.values())
@@ -243,11 +292,23 @@ def live(force):
     output('publier', 'oui')
 
 
+def in_window():
+    now = datetime.datetime.now(PARIS)
+    m = now.hour * 60 + now.minute
+    return is_trading_day(now.date()) and 8 * 60 + 58 <= m <= close_minute(now.date()) + 25
+
+
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
-    if mode == 'daily':
-        daily()
-    elif mode == 'live':
-        live('--force' in sys.argv)
-    else:
+    force = '--force' in sys.argv
+    if mode not in ('daily', 'live'):
         sys.exit('usage : update_prices.py daily | live [--force]')
+    if mode == 'live' and not force and not in_window():
+        log('Hors séance : rien à publier')
+        output('publier', 'non')
+        sys.exit(0)
+    client = Yahoo()
+    if mode == 'daily':
+        daily(client)
+    else:
+        live(client, force)

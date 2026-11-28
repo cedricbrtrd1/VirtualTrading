@@ -262,6 +262,7 @@ select{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);bor
 .ln2 span:first-child{color:var(--ink2)}
 .ln2 span:last-child{font-weight:600;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;flex:none}
 .ln2 small{display:block;font-size:13px;color:var(--ink3);font-weight:400}
+.ln2 small.up{color:var(--up)}.ln2 small.down{color:var(--down)}
 .ln2.tot{border-top:1px solid var(--ink);margin-top:4px;padding-top:10px;font-size:17px}
 .ln2.tot span:last-child{font:700 21px "Red Hat Display",sans-serif}
 .stamp{display:inline-block;border:2px solid var(--up);color:var(--up);border-radius:8px;padding:2px 10px;font:700 13px "Red Hat Display",sans-serif;transform:rotate(-4deg)}
@@ -292,6 +293,10 @@ select{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);bor
 .pfrow .sel .row-m b{font-size:16px}
 .chk{width:22px;height:22px;color:var(--mag);flex:none}
 .foot{font-size:13px;color:var(--ink3);text-align:center;margin:8px 16px 18px}
+.rpl{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;margin:0 0 10px}
+.rpl>.inp{margin:0 0 8px}
+.rpl2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) 44px;gap:8px;align-items:center}
+.rpl2 .icon{width:44px;height:44px;box-shadow:none;background:var(--panel2)}
 textarea.csv{width:100%;min-height:160px;font:13px ui-monospace,Menlo,monospace;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:10px}
 @media (prefers-reduced-motion:reduce){.sheet,.scrim,.toast{transition:none}}
 @media (min-width:560px){#app{padding-top:12px}.band{border-radius:26px}}
@@ -507,7 +512,7 @@ function ttfRule(st, side) {
 /* ============================== moteur de portefeuille ============================== */
 const ledger = pf => [...pf.tx].sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0);
 function compute(pf, untilD) {
-  let cash = 0, dep = 0, wd = 0, fees = 0, ttf = 0, real = 0; const pos = {};
+  let cash = 0, dep = 0, wd = 0, fees = 0, ttf = 0, real = 0, prior = 0; const pos = {};
   for (const t of ledger(pf)) {
     if (untilD && t.d > untilD) continue;
     if (t.type === 'dep') { cash = r2(cash + t.amt); dep = r2(dep + t.amt); }
@@ -522,9 +527,11 @@ function compute(pf, untilD) {
       p.qty -= t.qty; p.cost -= out; if (p.qty <= 0) { p.qty = 0; p.cost = 0; }
     } else if (t.type === 'ttfadj') {
       cash = r2(cash + t.amt); ttf = r2(ttf - t.amt); real += t.amt; const p = pos[t.sym]; if (p) { p.real += t.amt; p.fees -= t.amt; }
+    } else if (t.type === 'adj') {
+      cash = r2(cash + t.amt); real += t.amt; prior += t.amt;
     }
   }
-  return {cash, dep, wd, fees, ttf, real: r2(real), pos};
+  return {cash, dep, wd, fees, ttf, real: r2(real), prior: r2(prior), pos};
 }
 function valuation(pf) {
   const c = compute(pf); let inv = 0, cost = 0, day = 0; const rows = [];
@@ -561,7 +568,7 @@ function perfSeries(pf) {
     if (t.type === 'dep') { cash += t.amt; net += t.amt; } else if (t.type === 'wd') { cash -= t.amt; net -= t.amt; }
     else if (t.type === 'buy') { cash -= t.gross + t.fee + t.ttf; qty[t.sym] = (qty[t.sym] || 0) + t.qty; }
     else if (t.type === 'sell') { cash += t.gross - t.fee; qty[t.sym] = (qty[t.sym] || 0) - t.qty; }
-    else if (t.type === 'ttfadj') cash += t.amt;
+    else if (t.type === 'ttfadj' || t.type === 'adj') cash += t.amt;
   }
 }
 const heldQty = (pf, sym) => (compute(pf).pos[sym] || {}).qty || 0;
@@ -806,7 +813,7 @@ const tkB = st => `<span class="tk">${esc(st.t.length > 5 ? st.t.slice(0, 5) : s
 function viewPf() {
   if (!S.mkt || S.storage === 'loading' || !S.remoteReady) return `<header class="hd"><div><h1>Portefeuille</h1><p class="sub">Connexion à votre espace…</p></div></header><div class="pad"><div class="card skel">Chargement des portefeuilles…</div></div>`;
   const pf = curPf();
-  if (!pf) return `<header class="hd"><div><h1>Portefeuille</h1><p class="sub">Simulateur PEA · frais Saxo</p></div></header><div class="pad"><div class="card"><h2>Aucun portefeuille</h2><p class="muted">Créez un PEA fictif avec un versement de départ, puis passez vos ordres sur les 40 valeurs du CAC 40 avec les frais réels de Saxo.</p><button class="btn pri full" data-act="pfEdit" data-new="1">${ico.plus} Créer un portefeuille</button><button class="btn line full" style="margin-top:8px" data-act="importOpen">Importer une sauvegarde</button></div>${installCard()}${storageBanner()}</div>`;
+  if (!pf) return `<header class="hd"><div><h1>Portefeuille</h1><p class="sub">Simulateur PEA · frais Saxo</p></div></header><div class="pad"><div class="card"><h2>Aucun portefeuille</h2><p class="muted">Créez un PEA fictif avec un versement de départ, puis passez vos ordres sur les 40 valeurs du CAC 40 avec les frais réels de Saxo.</p><button class="btn pri full" data-act="pfEdit" data-new="1">${ico.plus} Créer un portefeuille</button><button class="btn line full" style="margin-top:8px" data-act="pfEditRep">Reprendre mon PEA réel</button><button class="btn line full" style="margin-top:8px" data-act="importOpen">Importer une sauvegarde</button></div>${installCard()}${storageBanner()}</div>`;
   const v = valuation(pf), dc = dayChange(pf, v), res = reserved(pf), avail = r2(v.cash - res); const ps = perfSeries(pf); const hasCurve = !!(ps && ps.v.length >= 2);
   const opens = pf.orders.filter(o => o.status === 'open').length;
   const pos = v.rows.length ? v.rows.map(r => `<button class="row" data-act="stock" data-sym="${esc(r.sym)}">${tkB(r.st)}<span class="row-m"><b>${esc(r.st.n)}</b><small>${r.qty} × PRU ${esc(pxf(r.pru, r.st))}</small></span><span class="row-r num"><b>${esc(eur(r.val))}</b><small class="${cls(r.lat)}">${esc(eurS(r.lat))} (${esc(pct(r.latP))})</small></span></button>`).join('')
@@ -833,7 +840,7 @@ function viewPf() {
       <div class="kpi"><span>Espèces disponibles</span><b>${esc(eur(avail))}</b><small>${res > 0 ? 'dont ' + esc(eur(res)) + ' réservés' : 'pour investir'}</small></div>
       <div class="kpi"><span>Titres en portefeuille</span><b>${esc(eur(v.inv))}</b><small>${v.rows.length} ligne${v.rows.length > 1 ? 's' : ''}${opens ? ' · ' + opens + ' ordre' + (opens > 1 ? 's' : '') + ' en attente' : ''}</small></div>
       <div class="kpi"><span>Plus-values latentes</span><b class="${cls(v.lat)}">${esc(eurS(v.lat))}</b><small>${v.cost > 0 ? esc(pct(v.lat / v.cost)) + ' sur le prix de revient' : 'frais d\u2019achat inclus'}</small></div>
-      <div class="kpi"><span>Plus-values réalisées</span><b class="${cls(v.real)}">${esc(eurS(v.real))}</b><small>nettes de frais</small></div>
+      <div class="kpi"><span>Plus-values réalisées</span><b class="${cls(v.real)}">${esc(eurS(v.real))}</b><small>${Math.abs(v.prior || 0) >= 0.005 ? 'dont ' + esc(eurS(v.prior)) + ' avant la reprise' : 'nettes de frais'}</small></div>
       <div class="kpi"><span>Frais payés</span><b>${esc(eur(v.fees + v.ttf))}</b><small>courtage ${esc(eur(v.fees))} · TTF ${esc(eur(v.ttf))}</small></div>
       <div class="kpi"><span>Versements nets</span><b>${esc(eur(v.net))}</b><small>plafond ${esc(eur(CEILING, 0))}</small></div>
     </div>
@@ -842,7 +849,7 @@ function viewPf() {
     <section class="card"><h2>Enveloppe PEA</h2>
       <div class="kv"><span>Versements cumulés</span><span>${esc(eur(v.dep, 0))} / ${esc(eur(CEILING, 0))}</span></div>
       <div class="prog"><i style="width:${clamp(v.dep / CEILING * 100, 0, 100).toFixed(1)}%"></i></div>
-      <div class="kv"><span>Ouverture fiscale</span><span>${esc(dY(pf.openDate))}</span><span>Ancienneté</span><span>${ageY < 1 ? Math.max(0, Math.floor(ageY * 12)) + ' mois' : dec(ageY, 1) + ' ans'} · ${ageY >= 5 ? 'retraits possibles' : 'retrait = clôture'}</span>
+      <div class="kv"><span>Ouverture</span><span>${pf.over5 ? 'plus de 5 ans' : esc(dY(pf.openDate))}</span><span>Ancienneté</span><span>${pf.over5 ? 'plus de 5 ans · retraits possibles' : (ageY < 1 ? Math.max(0, Math.floor(ageY * 12)) + ' mois' : dec(ageY, 1) + ' ans') + ' · ' + (ageY >= 5 ? 'retraits possibles' : 'retrait = clôture')}</span>
       <span>Statut tarifaire</span><span>${esc(t.label)} · ${dec(t.rate * 100, 2)} %</span><span>Courtage offert</span><span>${pf.promo && pf.promo.on ? 'active jusqu\u2019au ' + esc(dY(pf.promo.until)) : 'non'}</span></div>
       <p class="note">Courtage plafonné à 0,5 % du montant de chaque ordre (règle PEA). Pas de droits de garde chez Saxo.</p>
     </section>
@@ -959,10 +966,11 @@ const hmTxt = hm => String(hm || '').replace(':', '\u00a0h\u00a0');
 function tsTxt(ts) { const p = nowParis(new Date(ts)); return dS(p.d) + '\u00a0' + hmTxt(p.hm); }
 function txRow(t) {
   const st = S.STK[t.sym];
-  if (t.type === 'dep' || t.type === 'wd') return `<div class="row" style="cursor:default"><span class="tk">€</span><span class="row-m"><b>${t.type === 'dep' ? 'Versement' : 'Retrait'}</b><small>${esc(tsTxt(t.ts))}</small></span><span class="row-r num"><b class="${t.type === 'dep' ? 'up' : 'down'}">${esc(eurS(t.type === 'dep' ? t.amt : -t.amt))}</b></span></div>`;
+  if (t.type === 'dep' || t.type === 'wd') return `<div class="row" style="cursor:default"><span class="tk">€</span><span class="row-m"><b>${t.type === 'dep' ? (t.note === 'reprise' ? 'Versements cumulés (reprise)' : 'Versement') : 'Retrait'}</b><small>${esc(tsTxt(t.ts))}</small></span><span class="row-r num"><b class="${t.type === 'dep' ? 'up' : 'down'}">${esc(eurS(t.type === 'dep' ? t.amt : -t.amt))}</b></span></div>`;
   if (t.type === 'ttfadj') return `<div class="row" style="cursor:default"><span class="tk">TTF</span><span class="row-m"><b>Régularisation TTF ${esc(st ? st.t : '')}</b><small>Achat-revente dans la journée · ${esc(tsTxt(t.ts))}</small></span><span class="row-r num"><b class="up">${esc(eurS(t.amt))}</b></span></div>`;
+  if (t.type === 'adj') return `<div class="row" style="cursor:default"><span class="tk">±</span><span class="row-m"><b>Gains et pertes avant la reprise</b><small>Écart entre versements et valeur reprise · ${esc(tsTxt(t.ts))}</small></span><span class="row-r num"><b class="${cls(t.amt)}">${esc(eurS(t.amt))}</b></span></div>`;
   const amt = t.type === 'buy' ? -(t.gross + t.fee + t.ttf) : t.gross - t.fee;
-  return `<button class="row" data-act="slip" data-tx="${esc(t.id)}">${st ? tkB(st) : ''}<span class="row-m"><b>${t.type === 'buy' ? 'Achat' : 'Vente'} ${t.qty} ${esc(st ? st.n : t.sym)}</b><small>à ${esc(pxf(t.px, st))} · frais ${esc(eur(t.fee + t.ttf))} · ${esc(tsTxt(t.ts))}</small></span><span class="row-r num"><b class="${cls(amt)}">${esc(eurS(amt))}</b></span></button>`;
+  return `<button class="row" data-act="slip" data-tx="${esc(t.id)}">${st ? tkB(st) : ''}<span class="row-m"><b>${t.type === 'buy' ? (t.rep ? 'Reprise' : 'Achat') : 'Vente'} ${t.qty} ${esc(st ? st.n : t.sym)}</b><small>${t.rep ? 'PRU ' + esc(pxf(t.px, st)) + ' · sans frais' : 'à ' + esc(pxf(t.px, st)) + ' · frais ' + esc(eur(t.fee + t.ttf))} · ${esc(tsTxt(t.ts))}</small></span><span class="row-r num"><b class="${cls(amt)}">${esc(eurS(amt))}</b></span></button>`;
 }
 function loadingView(t) { return `<header class="hd"><div><h1>${esc(t)}</h1><p class="sub">Chargement des cours…</p></div></header><div class="pad"><div class="card skel">${S.fatal ? esc(S.fatal) : 'Chargement…'}</div></div>`; }
 
@@ -981,6 +989,7 @@ function renderSheet(anim) {
   else { const b = sheetEl.querySelector('.sh-b'); const keep = !anim && b ? b.scrollTop : 0; sheetEl.innerHTML = html; const nb = sheetEl.querySelector('.sh-b'); if (nb) nb.scrollTop = keep; }
   document.body.style.overflow = 'hidden'; mountCharts(sheetEl);
   if (top.type === 'ticket') updTicket();
+  if (top.type === 'reprise') updRep();
 }
 function refreshSheet() { if (S.stack.length) renderSheet(false); }
 const SHEETS = {};
@@ -1132,6 +1141,13 @@ function confirmOrder() {
 }
 SHEETS.slip = ({tx, fresh}) => {
   const pf = curPf(); const t = pf && pf.tx.find(x => x.id === tx); if (!t) return sheetShell('Avis d\u2019opéré', '<p class="empty">Opération introuvable.</p>');
+  if (t.rep) { const s0 = S.STK[t.sym]; const a0 = compute(pf).pos[t.sym];
+    return sheetShell('Reprise de position', `<div class="slip ticket"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div><h4>REPRISE DE POSITION</h4><p class="ref">${esc(tsTxt(t.ts))}</p></div><span class="stamp pend">REPRISE</span></div>
+      <div class="ln2"><span>Compte</span><span>${esc(pf.name)} · PEA</span></div><div class="ln2"><span>Valeur</span><span>${esc(s0.n)} · ${esc(s0.mkt)}</span></div>
+      <div class="ln2"><span>Quantité</span><span>${t.qty}</span></div><div class="ln2"><span>Prix de revient unitaire</span><span>${esc(pxf(t.px, s0))}</span></div>
+      <div class="ln2"><span>Courtage et TTF</span><span>aucun</span></div><div class="ln2 tot"><span>Prix de revient</span><span>${esc(eur(t.gross))}</span></div>
+      <div class="ln2"><span>Position actuelle</span><span>${a0 && a0.qty ? a0.qty + ' titres · PRU ' + esc(pxf(a0.cost / a0.qty, s0)) : 'soldée'}</span></div></div>
+      <p class="note">Ligne reprise de votre portefeuille réel, sans frais, pour partir du même point.</p>`); }
   const st = S.STK[t.sym]; const o = pf.orders.find(x => x.id === t.oid); const adj = pf.tx.find(x => x.type === 'ttfadj' && x.oid === t.oid);
   const after = compute(pf).pos[t.sym]; const q = {gross: t.gross, fee: t.fee, ttf: t.ttf, total: t.type === 'buy' ? r2(t.gross + t.fee + t.ttf) : r2(t.gross - t.fee), promo: t.fee === 0 && promoOn(pf, st, t.d), tier: tierOf(pf)};
   q.capped = t.fee > 0 && t.fee < q.tier.min && Math.abs(t.fee - r2(t.gross * PEA_CAP)) < 0.006; q.minApplied = !q.capped && Math.abs(t.fee - q.tier.min) < 0.006 && t.gross * q.tier.rate < q.tier.min;
@@ -1153,19 +1169,73 @@ SHEETS.pfs = () => {
   return sheetShell('Mes portefeuilles', `${L.length > 1 ? `<div class="kv" style="margin:0 0 10px"><span>Total des ${L.length} portefeuilles</span><span>${esc(eur(totAll))}</span></div>` : ''}<div class="card" style="padding-top:4px;padding-bottom:4px">${rows || '<p class="empty">Aucun portefeuille.</p>'}</div>${backupCard()}`, `<button class="btn pri full" data-act="pfEdit" data-new="1">${ico.plus} Nouveau portefeuille</button>`);
 };
 SHEETS.pfEdit = ({id, first}) => {
-  const pf = id ? S.pfs[id] : null; const f = S.ui.pe || (S.ui.pe = pf ? {name: pf.name, color: pf.color, tier: pf.tier, promo: !!(pf.promo && pf.promo.on), until: (pf.promo && pf.promo.until) || PROMO_UNTIL, openDate: pf.openDate}
-    : {name: Object.keys(S.pfs).length ? 'PEA ' + (Object.keys(S.pfs).length + 1) : 'PEA principal', color: COLORS[Object.keys(S.pfs).length % COLORS.length], deposit: '10000', tier: 'classic', promo: false, until: PROMO_UNTIL, openDate: nowParis().d});
+  const pf = id ? S.pfs[id] : null; const f = S.ui.pe || (S.ui.pe = pf ? {name: pf.name, color: pf.color, tier: pf.tier, promo: !!(pf.promo && pf.promo.on), until: (pf.promo && pf.promo.until) || PROMO_UNTIL, openDate: pf.openDate, over5: !!pf.over5}
+    : {name: Object.keys(S.pfs).length ? 'PEA ' + (Object.keys(S.pfs).length + 1) : 'PEA principal', color: COLORS[Object.keys(S.pfs).length % COLORS.length], deposit: '10000', tier: 'classic', promo: false, until: PROMO_UNTIL, openDate: nowParis().d, start: S.ui.peStart || 'cash', over5: false});
   const body = `${first ? `<p class="muted" style="margin:0 0 14px">Bienvenue. Ce simulateur reproduit un PEA chez Saxo : courtage, plafond de 0,5 % et TTF sont appliqués à chaque ordre fictif. Commencez par créer votre portefeuille.</p>` : ''}
     <div class="fld"><label for="pe-name">Nom</label><div class="inp"><input id="pe-name" data-pe="name" value="${esc(f.name)}" maxlength="40"></div></div>
     <div class="fld"><span class="fl">Couleur</span><div class="swatches">${COLORS.map(c => `<button data-act="pe" data-f="color" data-v="${c}" style="background:${c}" aria-pressed="${f.color === c}" aria-label="Couleur ${c}"></button>`).join('')}</div></div>
-    ${pf ? '' : `<div class="fld"><label for="pe-dep">Versement initial</label><div class="inp"><input id="pe-dep" data-pe="deposit" inputmode="decimal" value="${esc(f.deposit)}"><span class="u">€</span></div><p class="help">Plafond des versements d'un PEA : 150 000 €.</p></div>`}
+    ${pf ? '' : `<div class="fld"><span class="fl">Point de départ</span><div class="seg" style="margin:0"><button data-act="pe" data-f="start" data-v="cash" aria-pressed="${f.start !== 'rep'}">Versement d'espèces</button><button data-act="pe" data-f="start" data-v="rep" aria-pressed="${f.start === 'rep'}">Mon PEA réel</button></div></div>
+    ${f.start === 'rep' ? `<p class="help" style="margin:-4px 0 14px">À l'étape suivante, vous saisirez vos lignes (valeur, quantité, prix de revient), vos espèces et le montant réellement versé. Aucuns frais, même marché fermé.</p>` : `<div class="fld"><label for="pe-dep">Versement initial</label><div class="inp"><input id="pe-dep" data-pe="deposit" inputmode="decimal" value="${esc(f.deposit)}"><span class="u">€</span></div><p class="help">Plafond des versements d'un PEA : 150 000 €.</p></div>`}`}
     <div class="fld"><span class="fl">Statut tarifaire Saxo</span><div class="seg" style="margin:0">${Object.entries(TIERS).map(([k, t]) => `<button data-act="pe" data-f="tier" data-v="${k}" aria-pressed="${f.tier === k}">${t.label}</button>`).join('')}</div><p class="help">${Object.values(TIERS).map(t => `${t.label} ${dec(t.rate * 100, 2)} %`).join(' · ')}, minimum 2 € par ordre, plafonné à 0,5 % en PEA.</p></div>
     <label class="tgl"><span>Offre 0 € de courtage<small>70 actions dont 39 du CAC 40, pour les nouveaux PEA Saxo</small></span><input type="checkbox" class="sw" data-pe="promo" ${f.promo ? 'checked' : ''}></label>
     ${f.promo ? `<div class="fld"><label for="pe-until">Offre valable jusqu'au</label><div class="inp"><input type="date" id="pe-until" data-pe="until" value="${esc(f.until)}"></div><p class="help">31/12/2026 pour une ouverture avant le 30/09/2026, 31/12/2027 au-delà. La TTF reste due.</p></div>` : ''}
-    <div class="fld"><label for="pe-open">Date d'ouverture fiscale</label><div class="inp"><input type="date" id="pe-open" data-pe="openDate" value="${esc(f.openDate)}" max="${esc(nowParis().d)}"></div><p class="help">Sert au calcul de l'ancienneté (5 ans pour les retraits sans clôture).</p></div>
+    <label class="tgl"><span>PEA ouvert depuis plus de 5 ans<small>Après 5 ans, les retraits sont possibles sans clôturer le plan.</small></span><input type="checkbox" class="sw" data-pe="over5" ${f.over5 ? 'checked' : ''}></label>
+    ${f.over5 ? '' : `<div class="fld"><label for="pe-open">Date d'ouverture du PEA</label><div class="inp"><input type="date" id="pe-open" data-pe="openDate" value="${esc(f.openDate)}" max="${esc(nowParis().d)}"></div><p class="help">Sert au calcul de l'ancienneté.</p></div>`}
+    ${pf ? `<div class="card" style="margin-top:6px"><h2>Reprendre mon PEA réel</h2><p class="muted" style="font-size:15px">Saisissez vos lignes réelles au prix de revient, vos espèces et le montant versé, sans frais.</p><button class="btn line full" data-act="repOpen" data-id="${esc(pf.id)}">Saisir mes positions réelles</button></div>` : ''}
     ${pf ? `<div class="card" style="margin-top:6px"><h2>Zone sensible</h2><p class="muted" style="font-size:15px">Réinitialiser efface ordres et opérations et remet les versements à zéro.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn line" data-act="dupPf" data-id="${esc(pf.id)}">Dupliquer</button><button class="btn danger" data-act="askReset" data-id="${esc(pf.id)}">Réinitialiser</button><button class="btn danger" data-act="askDel" data-id="${esc(pf.id)}">Supprimer</button></div></div>` : ''}`;
-  return sheetShell(pf ? 'Réglages du portefeuille' : 'Nouveau portefeuille', body, `<button class="btn pri full" data-act="savePf" data-id="${esc(id || '')}">${pf ? 'Enregistrer' : 'Créer le portefeuille'}</button>`);
+  return sheetShell(pf ? 'Réglages du portefeuille' : 'Nouveau portefeuille', body, `<button class="btn pri full" data-act="savePf" data-id="${esc(id || '')}">${pf ? 'Enregistrer' : f.start === 'rep' ? 'Continuer : saisir mes positions' : 'Créer le portefeuille'}</button>`);
 };
+function newRep() { S.ui.rp = {cash: '', vers: '', lines: [{sym: '', qty: '', pru: ''}], reset: false}; }
+function repCalc() {
+  const r = S.ui.rp; const errs = []; const map = new Map();
+  r.lines.forEach((l, i) => {
+    if (!(l.sym || String(l.qty).trim() || String(l.pru).trim())) return;
+    const st = S.STK[l.sym]; const q = num(l.qty), p = num(l.pru);
+    if (!st) { errs.push(`Ligne ${i + 1} : choisissez une valeur.`); return; }
+    if (!st.pea) { errs.push(`${st.n} n'est pas éligible au PEA.`); return; }
+    if (!(q >= 1) || Math.floor(q) !== q) { errs.push(`${st.n} : quantité entière d'au moins 1.`); return; }
+    if (!(p > 0)) { errs.push(`${st.n} : indiquez le prix de revient unitaire.`); return; }
+    const m = map.get(st.s); if (m) { m.qty += q; m.cost += q * p; } else map.set(st.s, {sym: st.s, st, qty: q, cost: q * p});
+  });
+  const lines = [...map.values()].map(m => ({...m, pru: Math.round(m.cost / m.qty * 10000) / 10000, gross: r2(m.cost), val: m.qty * A(m.sym).last}));
+  const cost = r2(lines.reduce((x, l) => x + l.gross, 0)), val = lines.reduce((x, l) => x + l.val, 0);
+  const cTxt = String(r.cash).trim(), cash = cTxt ? num(cTxt) : 0;
+  if (!(cash >= 0)) errs.push('Espèces : montant invalide.');
+  const vTxt = String(r.vers).trim(), V = vTxt ? num(vTxt) : r2(cost + (cash > 0 ? cash : 0));
+  if (vTxt && !(V >= 0)) errs.push('Montant versé invalide.');
+  if (V > CEILING) errs.push('Les versements d’un PEA sont plafonnés à 150 000 €.');
+  if (!lines.length && !(cash > 0)) errs.push('Ajoutez au moins une ligne ou un montant d’espèces.');
+  const c0 = cash >= 0 ? cash : 0, V0 = V >= 0 ? V : 0; const total = c0 + val;
+  return {lines, cost, val, cash: c0, V: V0, vDefault: !vTxt, adj: r2(cost + c0 - V0), total, pnl: total - V0, errs};
+}
+SHEETS.reprise = () => {
+  const pf = curPf(); const r = S.ui.rp; if (!pf || !r) return sheetShell('Reprise', '<p class="empty">Aucun portefeuille.</p>');
+  const opts = S.list.filter(st => st.pea).slice().sort((a, b) => a.n.localeCompare(b.n, 'fr'));
+  const lines = r.lines.map((l, i) => `<div class="rpl"><div class="inp"><select data-rpl="${i}" data-f="sym" aria-label="Valeur, ligne ${i + 1}"><option value="">Choisir une valeur…</option>${opts.map(st => `<option value="${esc(st.s)}" ${l.sym === st.s ? 'selected' : ''}>${esc(st.n)} (${esc(st.t)})</option>`).join('')}</select></div>
+    <div class="rpl2"><div class="inp"><input data-rpl="${i}" data-f="qty" inputmode="numeric" placeholder="Quantité" value="${esc(l.qty)}" aria-label="Quantité, ligne ${i + 1}"></div><div class="inp"><input data-rpl="${i}" data-f="pru" inputmode="decimal" placeholder="PRU" value="${esc(l.pru)}" aria-label="Prix de revient unitaire, ligne ${i + 1}"><span class="u">€</span></div><button class="icon" data-act="rpDel" data-i="${i}" aria-label="Supprimer la ligne ${i + 1}">${ico.x}</button></div></div>`).join('');
+  const body = `<p class="muted" style="margin:0 0 12px;font-size:15px">Recopiez votre PEA tel qu'il est aujourd'hui chez Saxo. Les lignes sont reprises à leur prix de revient, sans courtage ni TTF, même marché fermé.</p>
+    <div class="fld"><span class="fl">Lignes du portefeuille</span>${lines}<button class="btn line full" data-act="rpAdd">${ico.plus} Ajouter une ligne</button><p class="help">PRU : prix de revient unitaire affiché par Saxo pour chaque ligne.</p></div>
+    <div class="fld"><label for="rp-cash">Espèces disponibles</label><div class="inp"><input id="rp-cash" data-rp="cash" inputmode="decimal" placeholder="0,00" value="${esc(r.cash)}"><span class="u">€</span></div></div>
+    <div class="fld"><label for="rp-vers">Montant total versé sur le PEA</label><div class="inp"><input id="rp-vers" data-rp="vers" inputmode="decimal" placeholder="ex. 8 000" value="${esc(r.vers)}"><span class="u">€</span></div><p class="help">Ce que vous avez réellement versé depuis l'ouverture, et non la valeur actuelle. L'écart devient votre performance de départ ; le plafond de 150 000 € en tient compte. Laissé vide : prix de revient + espèces.</p></div>
+    ${pf.tx.length ? `<label class="tgl"><span>Repartir de zéro<small>Efface les ${pf.tx.length} opérations et les ordres de ce portefeuille avant la reprise</small></span><input type="checkbox" class="sw" data-rp="reset" ${r.reset ? 'checked' : ''}></label>` : ''}
+    <div id="rp-sum"></div>`;
+  return sheetShell('Reprendre mon PEA réel', body, `<button class="btn pri full" data-act="repSave" id="rp-go">Reprendre ce portefeuille</button>`);
+};
+function updRep() {
+  const box = $('#rp-sum'); if (!box || !S.ui.rp) return; const c = repCalc(); let h = '';
+  if (c.lines.length || c.cash > 0) {
+    h += `<div class="slip"><h4>APERÇU DE LA REPRISE</h4><p class="ref">Valorisation aux cours du ${esc(asOfText())}</p>
+      ${c.lines.map(l => `<div class="ln2"><span>${esc(l.st.n)}<small>${l.qty} × ${esc(pxf(l.pru, l.st))} → ${esc(pxf(A(l.sym).last, l.st))}</small></span><span>${esc(eur(l.val))}<small class="${cls(l.val - l.gross)}">${esc(eurS(l.val - l.gross))}</small></span></div>`).join('')}
+      <div class="ln2"><span>Espèces</span><span>${esc(eur(c.cash))}</span></div>
+      <div class="ln2 tot"><span>Valeur du portefeuille</span><span>${esc(eur(c.total))}</span></div>
+      <div class="ln2"><span>Versé depuis l'ouverture<small>${c.vDefault ? 'par défaut : prix de revient + espèces' : 'montant saisi'}</small></span><span>${esc(eur(c.V))}</span></div>
+      <div class="ln2"><span>Performance depuis l'ouverture</span><span class="${cls(c.pnl)}">${esc(eurS(c.pnl))}${c.V > 0 ? ' (' + esc(pct(c.pnl / c.V)) + ')' : ''}</span></div>
+      <div class="ln2"><span>dont plus-values latentes</span><span class="${cls(c.val - c.cost)}">${esc(eurS(c.val - c.cost))}</span></div>
+      ${Math.abs(c.adj) >= 0.005 ? `<div class="ln2"><span>dont gains et pertes déjà réalisés<small>versements ≠ prix de revient + espèces</small></span><span class="${cls(c.adj)}">${esc(eurS(c.adj))}</span></div>` : ''}</div>`;
+  }
+  if (c.errs.length) h += `<ul class="errs">${c.errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
+  box.innerHTML = h; const b = $('#rp-go'); if (b) b.disabled = !!c.errs.length;
+}
 function backupCard() {
   const lb = LS.get('lastBackup');
   return `<div class="card"><h2>Sauvegarde</h2><p class="muted" style="font-size:15px">Vos portefeuilles sont enregistrés sur cet appareil. Exportez une sauvegarde de temps en temps (Fichiers, iCloud Drive) : elle permet aussi de les retrouver sur un autre appareil.</p>
@@ -1182,7 +1252,7 @@ SHEETS.cash = ({kind}) => {
   const ageY = (Date.now() - Date.parse(pf.openDate + 'T00:00:00Z')) / (365.25 * 864e5);
   const body = `<div class="fld"><label for="cash-amt">Montant</label><div class="inp"><input id="cash-amt" inputmode="decimal" placeholder="0,00" autofocus><span class="u">€</span></div>
     <p class="help">${kind === 'dep' ? `Capacité restante sous le plafond PEA : ${esc(eur(room))}.` : `Espèces disponibles : ${esc(eur(avail))}.`}</p></div>
-    ${kind === 'wd' && ageY < 5 ? `<ul class="errs"><li class="w">En réel, tout retrait avant 5 ans entraîne la clôture du PEA (sauf exceptions légales). Ici, le retrait est simulé sans clôture.</li></ul>` : ''}
+    ${kind === 'wd' && ageY < 5 && !pf.over5 ? `<ul class="errs"><li class="w">En réel, tout retrait avant 5 ans entraîne la clôture du PEA (sauf exceptions légales). Ici, le retrait est simulé sans clôture.</li></ul>` : ''}
     <div class="chips">${(kind === 'dep' ? [1000, 5000, 10000] : [500, 1000]).map(x => `<button class="chip" data-act="cashQuick" data-v="${x}">${esc(eur(x, 0))}</button>`).join('')}</div>`;
   return sheetShell(kind === 'dep' ? 'Verser des espèces' : 'Retirer des espèces', body, `<button class="btn pri full" data-act="doCash" data-kind="${kind}">${kind === 'dep' ? 'Verser' : 'Retirer'}</button>`);
 };
@@ -1229,7 +1299,7 @@ function render() {
   main.innerHTML = (VIEWS[S.view] || viewPf)();
   if (focus) { const el = document.getElementById(focus); if (el && el.tagName === 'INPUT' && main.contains(el)) { el.focus(); try { el.setSelectionRange(caret, caret); } catch (e) { /* type sans sélection */ } } }
   mountCharts(main); renderTabs();
-  const top = S.stack[S.stack.length - 1]; if (top && !['ticket', 'pfEdit', 'cash', 'review', 'ask', 'csvBox'].includes(top.type)) refreshSheet();
+  const top = S.stack[S.stack.length - 1]; if (top && !['ticket', 'pfEdit', 'cash', 'review', 'ask', 'csvBox', 'reprise', 'importBox'].includes(top.type)) refreshSheet();
 }
 function renderTabs() {
   const pf = curPf(); const n = pf ? pf.orders.filter(o => o.status === 'open').length : 0;
@@ -1263,11 +1333,26 @@ const ACT = {
   pfs: () => openSheet('pfs'),
   selPf: el => { S.settings.cur = el.dataset.id; saveSettings(); closeSheet(true); render(); },
   pfEdit: el => { S.ui.pe = null; openSheet('pfEdit', {id: el.dataset.new ? null : (el.dataset.id || null)}); },
+  pfEditRep: () => { S.ui.pe = null; S.ui.peStart = 'rep'; openSheet('pfEdit', {id: null}); S.ui.peStart = null; },
+  repOpen: el => { if (el.dataset.id && S.pfs[el.dataset.id]) { S.settings.cur = el.dataset.id; saveSettings(); } newRep(); openSheet('reprise'); },
+  rpAdd: () => { S.ui.rp.lines.push({sym: '', qty: '', pru: ''}); refreshSheet(); },
+  rpDel: el => { const r = S.ui.rp; r.lines.splice(+el.dataset.i, 1); if (!r.lines.length) r.lines.push({sym: '', qty: '', pru: ''}); refreshSheet(); },
+  repSave: () => {
+    const c = repCalc(); if (c.errs.length) { updRep(); return; } const pf = curPf(); if (!pf) return;
+    if (S.ui.rp.reset) { pf.tx = []; pf.orders = []; }
+    const d = nowParis().d; let ms = Date.now(); const T = () => new Date(ms++).toISOString();
+    if (c.V > 0) pf.tx.push({id: mkId('tx_'), ts: T(), d, type: 'dep', amt: r2(c.V), note: 'reprise'});
+    for (const l of c.lines) pf.tx.push({id: mkId('tx_'), ts: T(), d, type: 'buy', sym: l.sym, qty: l.qty, px: l.pru, gross: l.gross, fee: 0, ttf: 0, rep: true, src: 'reprise du portefeuille réel'});
+    if (Math.abs(c.adj) >= 0.005) pf.tx.push({id: mkId('tx_'), ts: T(), d, type: 'adj', amt: c.adj, note: 'reprise'});
+    savePf(pf); S.ui.rp = null; S.ui.pe = null; closeSheet(true); go('pf');
+    toast(`Portefeuille repris : ${c.lines.length} ligne${c.lines.length > 1 ? 's' : ''}, ${eur(c.total)}`);
+  },
   pe: el => { S.ui.pe[el.dataset.f] = el.dataset.v; refreshSheet(); },
   savePf: el => {
     const f = S.ui.pe; const id = el.dataset.id; const name = String(f.name || '').trim().slice(0, 40) || 'PEA';
-    if (id && S.pfs[id]) { const pf = S.pfs[id]; Object.assign(pf, {name, color: f.color, tier: f.tier, promo: {on: !!f.promo, until: f.until || PROMO_UNTIL}, openDate: f.openDate || pf.openDate}); savePf(pf); toast('Portefeuille enregistré'); }
-    else { const dep = num(f.deposit); if (!(dep >= 0) || dep > CEILING) { toast('Versement initial entre 0 et 150 000 €'); return; } const pf = newPf({name, color: f.color, deposit: dep, tier: f.tier, promo: f.promo, until: f.until, openDate: f.openDate}); S.pfs[pf.id] = pf; S.settings.cur = pf.id; savePf(pf); saveSettings(); toast('Portefeuille créé'); }
+    if (id && S.pfs[id]) { const pf = S.pfs[id]; Object.assign(pf, {name, color: f.color, tier: f.tier, promo: {on: !!f.promo, until: f.until || PROMO_UNTIL}, openDate: f.openDate || pf.openDate, over5: !!f.over5}); savePf(pf); toast('Portefeuille enregistré'); }
+    else { const isRep = f.start === 'rep'; const dep = isRep ? 0 : num(f.deposit); if (!(dep >= 0) || dep > CEILING) { toast('Versement initial entre 0 et 150 000 €'); return; } const pf = newPf({name, color: f.color, deposit: dep, tier: f.tier, promo: f.promo, until: f.until, openDate: f.openDate}); pf.over5 = !!f.over5; S.pfs[pf.id] = pf; S.settings.cur = pf.id; savePf(pf); saveSettings();
+      if (isRep) { S.ui.pe = null; S.stack = []; go('pf'); newRep(); openSheet('reprise'); return; } toast('Portefeuille créé'); }
     S.ui.pe = null; closeSheet(true); go('pf');
   },
   dupPf: el => { const src = S.pfs[el.dataset.id]; if (!src) return; const pf = clone(src); pf.id = mkId('pf_'); pf.name = (src.name + ' (copie)').slice(0, 40); pf.createdAt = new Date().toISOString(); pf.rev = 0; S.pfs[pf.id] = pf; S.settings.cur = pf.id; savePf(pf); saveSettings(); S.ui.pe = null; closeSheet(true); toast('Portefeuille dupliqué'); render(); },
@@ -1297,12 +1382,17 @@ const ACT = {
   exportData: () => exportData(),
   importOpen: () => openSheet('importBox'),
   importPaste: () => { const t = $('#impTxt'); if (!t || !t.value.trim()) { toast('Collez d\u2019abord le texte de la sauvegarde'); return; } importData(t.value); },
+  copyPfs: async () => {
+    const txt = JSON.stringify({app: 'pea-simulateur', v: 1, exportedAt: new Date().toISOString(), pfs: S.pfs, settings: S.settings});
+    try { await navigator.clipboard.writeText(txt); toast('Portefeuilles copiés : collez-les dans l\u2019app iPhone (Importer)'); }
+    catch (e) { openSheet('csvBox', {txt, title: 'Mes portefeuilles (à copier)'}); }
+  },
   meth: el => { S.settings.method[el.dataset.f] = +el.dataset.v; analyzeAll(); saveSettings(); render(); },
   methReset: () => { S.settings.method = clone(DEF_SETTINGS.method); analyzeAll(); saveSettings(); render(); toast('Réglages par défaut rétablis'); },
   csv: async () => {
     const pf = curPf(); const rows = [['date', 'heure', 'type', 'valeur', 'quantite', 'cours', 'montant_brut', 'courtage', 'ttf', 'impact_especes']];
     for (const t of ledger(pf)) { const p = nowParis(new Date(t.ts)); const st = S.STK[t.sym]; const imp = t.type === 'buy' ? -(t.gross + t.fee + t.ttf) : t.type === 'sell' ? t.gross - t.fee : t.type === 'wd' ? -t.amt : t.amt;
-      rows.push([p.d, p.hm, t.type, st ? st.t : '', t.qty || '', t.px || '', t.gross || '', t.fee || '', t.ttf || '', r2(imp)].map(x => String(x).replace('.', ','))); }
+      rows.push([p.d, p.hm, t.rep ? 'reprise' : t.type, st ? st.t : '', t.qty || '', t.px || '', t.gross || '', t.fee || '', t.ttf || '', r2(imp)].map(x => String(x).replace('.', ','))); }
     const txt = rows.map(r => r.join(';')).join('\n');
     try { await navigator.clipboard.writeText(txt); toast('Mouvements copiés (CSV, séparateur ;)'); }
     catch (e) { openSheet('csvBox', {txt}); }
@@ -1324,7 +1414,9 @@ document.addEventListener('input', e => {
     if (f === 'validity') { k.validity = t.value; refreshSheet(); return; }
     if (f === 'ref') { k.refTxt = t.value; k.ref = num(t.value); } else if (f === 'qty') k.qty = t.value; else if (f === 'amt') k.amt = num(t.value); else if (f === 'limit') k.limit = num(t.value); else if (f === 'stop') k.stop = num(t.value); else if (f === 'until') k.until = t.value;
     updTicket(); return; }
-  if (t.dataset.pe && S.ui.pe) { const f = t.dataset.pe; if (f === 'promo') { S.ui.pe.promo = t.checked; refreshSheet(); } else S.ui.pe[f] = t.value; }
+  if (t.dataset.rpl !== undefined && S.ui.rp) { const l = S.ui.rp.lines[+t.dataset.rpl]; if (!l) return; l[t.dataset.f] = t.value; if (t.dataset.f === 'sym') refreshSheet(); else updRep(); return; }
+  if (t.dataset.rp && S.ui.rp) { if (t.dataset.rp === 'reset') S.ui.rp.reset = t.checked; else S.ui.rp[t.dataset.rp] = t.value; updRep(); return; }
+  if (t.dataset.pe && S.ui.pe) { const f = t.dataset.pe; if (f === 'promo' || f === 'over5') { S.ui.pe[f] = t.checked; refreshSheet(); } else S.ui.pe[f] = t.value; }
 });
 document.addEventListener('change', e => {
   const t = e.target;
