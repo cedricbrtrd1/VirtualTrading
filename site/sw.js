@@ -1,5 +1,5 @@
 /* Service worker : l'app s'ouvre même hors connexion, les cours restent frais quand le réseau répond. */
-const VERSION = 'pea-sim-20261128-2305';
+const VERSION = 'pea-sim-20261128-2315';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './data/history.json'];
 
 self.addEventListener('install', event => {

@@ -848,11 +848,19 @@ async function intraData(force) {
   catch (e) { if (!S.intra) S.intra = null; }
   return S.intra;
 }
+/* Séance terminée : barre de 17 h 30 (fixing) reçue, ou jour passé (Yahoo ne garde le fixing que pour la dernière séance). */
+function intraDone(day, d) { return !!(day.m && day.m.length) && (day.m[day.m.length - 1] >= 1050 || d < nowParis().d); }
+/* Sortie à la clôture au cours de clôture officiel (fixing de 17 h 35) quand il est connu ; stop à l'ouverture de la barre suivante. */
+function intraExit(t, arr, d) {
+  if (t.eoutOpen) return barPx(arr, t.eout, 'o'); const z = barPx(arr, t.eout, 'c'); if (!z) return null;
+  const M = S.mkt; const i = M ? M.dates.indexOf(d) : -1; const c = i >= 0 && M.closes[t.side] ? M.closes[t.side][i] : NaN;
+  return c > 0 && (i < M.dates.length - 1 || M.asOf.final) ? {k: z.k, v: c} : z;
+}
 function intraBacktest(kind, o, I) {
   const pfx = {tier: 'classic', promo: {on: false}}; let cash = o.cap, fees = 0, orders = 0, trades = 0, wins = 0; const eq = [], dts = [];
   for (const d of Object.keys(I.days).sort()) {
-    const day = I.days[d]; if (!day.m || !day.m.length || day.m[day.m.length - 1] < 1050) continue; const t = INTRA_STRATS[kind](day, pcCAC(d));
-    if (t && t.side) { const arr = day[t.side]; const a = barPx(arr, t.ein, 'o'), b = t.eoutOpen ? barPx(arr, t.eout, 'o') : barPx(arr, t.eout, 'c'); const st = S.STK[t.side];
+    const day = I.days[d]; if (!intraDone(day, d)) continue; const t = INTRA_STRATS[kind](day, pcCAC(d));
+    if (t && t.side) { const arr = day[t.side]; const a = barPx(arr, t.ein, 'o'), b = intraExit(t, arr, d); const st = S.STK[t.side];
       if (a && b && b.k >= a.k && st) { const pb = Math.round(a.v * (1 + o.slip) * 1e4) / 1e4, ps = Math.round(b.v * (1 - o.slip) * 1e4) / 1e4; let q = Math.floor(cash / pb); while (q > 0 && costs('buy', q, pb, st, pfx, d).total > cash) q--;
         if (q > 0) { const cb = costs('buy', q, pb, st, pfx, d), cs = costs('sell', q, ps, st, pfx, d); cash = r2(cash - cb.total + cs.total); fees += cb.fee + cs.fee; orders += 2; trades++; if (cs.total > cb.total) wins++; } } }
     eq.push(cash); dts.push(d);
@@ -950,10 +958,10 @@ function botRunIntra(pf) { /* intraday : chaque séance terminée est rejouée b
   const today = nowParis().d; let ch = false;
   for (const d of Object.keys(I.days).sort()) {
     if (d < b.start || d <= (b.last || '')) continue; const day = I.days[d]; if (!day.m || !day.m.length) continue;
-    const done = day.m[day.m.length - 1] >= 1050 || d < today; const t = INTRA_STRATS[b.kind](day, pcCAC(d));
+    const done = intraDone(day, d); const t = INTRA_STRATS[b.kind](day, pcCAC(d));
     if (!done) { const plan = t ? (t.plan || t.why) : 'en attente des cours de 9 h 30'; if (!b.today || b.today.d !== d || b.today.plan !== plan) { b.today = {d, plan, why: t ? t.why : '', side: t && t.side ? t.side : null}; ch = true; } break; }
     let trade = null;
-    if (t && t.side) { const arr = day[t.side]; const a = barPx(arr, t.ein, 'o'), z = t.eoutOpen ? barPx(arr, t.eout, 'o') : barPx(arr, t.eout, 'c'); const st = S.STK[t.side];
+    if (t && t.side) { const arr = day[t.side]; const a = barPx(arr, t.ein, 'o'), z = intraExit(t, arr, d); const st = S.STK[t.side];
       if (a && z && z.k >= a.k && st) { const sl = b.slip || 0; const c0 = compute(pf); const pb = Math.round(a.v * (1 + sl) * 1e4) / 1e4; let q = Math.floor(c0.cash / pb); while (q > 0 && costs('buy', q, pb, st, pf, d).total > c0.cash) q--;
         if (q > 0) { const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; const mIn = day.m[a.k], mOut = z.k === day.m.length - 1 && !t.eoutOpen ? 1055 : day.m[z.k] + (t.eoutOpen ? 0 : 15);
           const tsIn = new Date(parisToMs(d, hm(mIn))).toISOString(), tsOut = new Date(parisToMs(d, hm(Math.min(mOut, 1055)))).toISOString();
@@ -968,7 +976,7 @@ function botRunIntra(pf) { /* intraday : chaque séance terminée est rejouée b
 function botLastFinal() { const M = S.mkt; return M.asOf.final ? M.dates[M.dates.length - 1] : M.dates[M.dates.length - 2]; }
 
 /* ============================== persistance (sur l'appareil) + copies automatiques + sauvegardes ============================== */
-const APP_VERSION = '3.0 du 28/11/2026 23:05';
+const APP_VERSION = '3.0 du 28/11/2026 23:15';
 const LS = {
   ok: true,
   get(k) { try { return JSON.parse(localStorage.getItem('peasim.v1.' + k)); } catch (e) { return null; } },

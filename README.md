@@ -42,13 +42,13 @@ Dans la fiche du robot, l'onglet **Levier et intraday** propose un second robot,
 
 | Stratégie | Règle | Rythme |
 |---|---|---|
-| Tendance ×2 (recommandée) | ETF CAC 40 ×2 tant que le CAC 40 clôture au-dessus de sa MM200 (marge de 1 %), liquidités sinon — d'après Gayed et Bilello (2016) | chaque séance, à la clôture |
+| Tendance ×2 (la plus étudiée) | ETF CAC 40 ×2 tant que le CAC 40 clôture au-dessus de sa MM200 (marge de 1 %), liquidités sinon — d'après Gayed et Bilello (2016) | chaque séance, à la clôture |
 | Rotation ×2 | le plus fort sur 6 mois des quatre ETF ×2, s'il est au-dessus de sa MM200 ; changement seulement au-delà de 5 points d'écart | fin de semaine |
 | Hausse ou baisse ×2 | ×2 au-dessus de la MM200 ; inverse ×2 en dessous si le CAC 40 baisse sur 3 mois ; liquidités entre les deux | chaque séance |
-| Fin de séance (intraday) | CAC 40 à plus ou moins 0,2 % à 9 h 30 par rapport à la veille : achat du ×2 (ou de l'inverse ×2) à 17 h 00, revente à la clôture — d'après Gao, Han, Li et Zhou (2018) | chaque séance |
+| Fin de séance (intraday) | CAC 40 à plus ou moins 0,2 % à 9 h 30 par rapport à la veille : achat du ×2 (ou de l'inverse ×2) à 17 h 00, revente au cours de clôture — d'après Gao, Han, Li et Zhou (2018) | chaque séance |
 | Cassure d'ouverture (intraday) | sortie du range 9 h 00 – 9 h 30 du CAC 40 : achat du ×2 ou de l'inverse ×2, stop si l'indice revient dans le range, sinon vente à la clôture | chaque séance |
 
-Les stratégies quotidiennes sont simulées sur cinq ans ; les stratégies intraday sur les barres de 15 minutes disponibles (`data/intraday.json`, une soixantaine de séances au départ, puis complété à chaque relevé). Un glissement de 0,05 % par ordre est compté en plus des frais (réglable). Jamais de position la nuit en intraday. La fiche rappelle ce que disent les études : l'effet de levier s'érode quand le marché oscille, et la très grande majorité des particuliers qui font de l'intraday perdent de l'argent après frais.
+Les stratégies quotidiennes sont simulées sur cinq ans ; les stratégies intraday sur les barres de 15 minutes disponibles (`data/intraday.json`, une soixantaine de séances au départ, puis complété à chaque relevé). Les ventes « à la clôture » se font au cours de clôture officiel (fixing de 17 h 35). Un glissement de 0,05 % par ordre est compté en plus des frais (réglable). Jamais de position la nuit en intraday. La fiche rappelle ce que disent les études : l'effet de levier s'érode quand le marché oscille, et la très grande majorité des particuliers qui font de l'intraday perdent de l'argent après frais.
 
 ### Notifications des robots
 
