@@ -1,6 +1,8 @@
 {
  "index": {"s": "^FCHI", "n": "CAC 40"},
  "index2": {"s": "^STOXX50E", "n": "Euro Stoxx 50"},
+ "extra": [{"s": "^NDX", "n": "Nasdaq-100"}, {"s": "^GSPC", "n": "S&P 500"}],
+ "intraday": ["^FCHI", "LVC.PA", "BX4.PA"],
  "stocks": [
   {"s": "AC.PA", "t": "AC", "n": "Accor", "sec": "Hôtellerie & loisirs", "hq": "FR", "ttf": 1, "pea": 1, "promo": 1, "mkt": "Euronext Paris", "g": "cac", "x": "PA", "tax": "FR"},
   {"s": "AI.PA", "t": "AI", "n": "Air Liquide", "sec": "Chimie", "hq": "FR", "ttf": 1, "pea": 1, "promo": 1, "mkt": "Euronext Paris", "g": "cac", "x": "PA", "tax": "FR"},
@@ -92,6 +94,11 @@
   {"s": "ESE.PA", "t": "ESE", "n": "BNP Paribas Easy S&P 500", "sec": "ETF États-Unis", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": ""},
   {"s": "PSP5.PA", "t": "PSP5", "n": "Amundi PEA S&P 500", "sec": "ETF États-Unis", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": ""},
   {"s": "PUST.PA", "t": "PUST", "n": "Amundi PEA Nasdaq-100", "sec": "ETF États-Unis", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": ""},
-  {"s": "PAEEM.PA", "t": "PAEEM", "n": "Amundi PEA Émergents", "sec": "ETF Émergents", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": ""}
+  {"s": "PAEEM.PA", "t": "PAEEM", "n": "Amundi PEA Émergents", "sec": "ETF Émergents", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": ""},
+  {"s": "LVC.PA", "t": "LVC", "n": "Amundi CAC 40 ×2", "sec": "ETF à levier ×2", "hq": "LU", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": "", "lev": 2, "ix": "^FCHI"},
+  {"s": "BX4.PA", "t": "BX4", "n": "Amundi CAC 40 inverse ×2", "sec": "ETF inverse ×2", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": "", "lev": -2, "ix": "^FCHI"},
+  {"s": "LVE.PA", "t": "LVE", "n": "Amundi Euro Stoxx 50 ×2", "sec": "ETF à levier ×2", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": "", "lev": 2, "ix": "^STOXX50E"},
+  {"s": "CL2.PA", "t": "CL2", "n": "Amundi MSCI USA ×2", "sec": "ETF à levier ×2", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": "", "lev": 2, "ix": "^GSPC"},
+  {"s": "LQQ.PA", "t": "LQQ", "n": "Amundi Nasdaq-100 ×2", "sec": "ETF à levier ×2", "hq": "FR", "ttf": 0, "pea": 1, "promo": 0, "mkt": "Euronext Paris", "g": "etf", "x": "PA", "tax": "", "lev": 2, "ix": "^NDX"}
  ]
 }

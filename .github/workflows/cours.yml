@@ -50,6 +50,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add site/data/history.json
           if [ -f site/data/long.json ]; then git add site/data/long.json; fi
+          if [ -f site/data/intraday.json ]; then git add site/data/intraday.json; fi
           if git diff --cached --quiet; then
             echo "Historique inchangé"
           else
@@ -63,6 +64,35 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
+
+      # Notifications des robots : seulement si au moins un fichier robots/*.json a été validé depuis l'app.
+      - name: Node pour les robots
+        if: steps.live.outputs.publier == 'oui' && hashFiles('robots/*.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: État des notifications déjà envoyées
+        if: steps.live.outputs.publier == 'oui' && hashFiles('robots/*.json') != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .robots-state
+          key: robots-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: robots-state-
+
+      - name: Notifications des robots
+        if: steps.live.outputs.publier == 'oui' && hashFiles('robots/*.json') != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node scripts/robots.mjs
+
+      - name: Enregistrer l'état des notifications
+        if: steps.live.outputs.publier == 'oui' && hashFiles('robots/*.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .robots-state
+          key: robots-state-${{ github.run_id }}-${{ github.run_attempt }}
 
   publier:
     needs: cours

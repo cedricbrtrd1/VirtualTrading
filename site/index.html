@@ -297,6 +297,7 @@ select{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);bor
 .cc{display:inline-block;font:700 10px/16px "Red Hat Display",sans-serif;padding:0 4px;border-radius:5px;background:var(--panel2);color:var(--ink2);margin-right:4px;vertical-align:1px}
 .seg.grp{margin:0 0 12px}
 .seg.grp button{min-height:36px;font-size:14px}
+a.btn{text-decoration:none}
 .btn.sm{min-height:36px;font-size:14px;padding:0 12px;border-radius:11px;flex:none}
 .banner .btn.sm{margin-top:8px}
 .seg.ix{margin:-2px 0 6px}
@@ -668,6 +669,7 @@ function hits(o, px) {
   return o.side === 'buy' ? px >= o.stop - 1e-9 : px <= o.stop + 1e-9;
 }
 function execute(pf, o, px, d, ts, src) {
+  if (o.slip) px = Math.round(px * (o.side === 'buy' ? 1 + o.slip : 1 - o.slip) * 10000) / 10000;
   const st = S.STK[o.sym]; const c = compute(pf); const q = costs(o.side, o.qty, px, st, pf, d);
   if (o.side === 'buy' && q.total > c.cash + 0.005) { o.status = 'rejected'; o.reason = 'Espèces insuffisantes au moment de l\u2019exécution'; o.doneTs = ts; return null; }
   if (o.side === 'sell' && ((c.pos[o.sym] || {}).qty || 0) < o.qty) { o.status = 'rejected'; o.reason = 'Quantité détenue insuffisante'; o.doneTs = ts; return null; }
@@ -735,7 +737,7 @@ const bSma = (c, i, L) => { if (i + 1 < L || !(c[i - L + 1] > 0)) return NaN; le
 const bVol = (c, i, L) => { if (i < L || !(c[i - L] > 0)) return NaN; let a = 0, q = 0; for (let k = i - L + 1; k <= i; k++) { const r = Math.log(c[k] / c[k - 1]); a += r; q += r * r; } return Math.sqrt(Math.max(0, (q - a * a / L) / (L - 1)) * 252); };
 const bRet = (c, i, a, b = 0) => (i - a >= 0 && c[i - a] > 0 && c[i - b] > 0) ? c[i - b] / c[i - a] - 1 : NaN;
 const bWeek = d => addDays(d, -((dow(d) + 6) % 7));
-const botDecides = (d, next, freq) => freq === 'm' ? d.slice(0, 7) !== next.slice(0, 7) : bWeek(d) !== bWeek(next);
+const botDecides = (d, next, freq) => freq === 'd' ? true : freq === 'm' ? d.slice(0, 7) !== next.slice(0, 7) : bWeek(d) !== bWeek(next);
 function bScore(c, i) { /* score de l'onglet Signaux à la date i */
   const P = S.settings.method; const L = P.look; if (i + 1 < Math.max(L, P.maL + 21) || !(c[i - L + 1] > 0)) return null;
   let sx = 0, sy = 0, sxx = 0, sxy = 0; const s0 = i - L + 1;
@@ -785,23 +787,99 @@ const BOT_STRATS = {
     return {sells, buys, why, on: true};
   }
 };
-const botUniverse = uni => S.list.filter(st => st.pea && grpOf(st) !== 'etf' && (uni === 'all' || grpOf(st) === 'cac')).map(st => st.s);
+const botUniverse = uni => uni === 'lev' ? S.list.filter(st => st.lev).map(st => st.s) : S.list.filter(st => st.pea && grpOf(st) !== 'etf' && (uni === 'all' || grpOf(st) === 'cac')).map(st => st.s);
+/* ---------- robot 2 : ETF à levier ×2 (quotidien) et intraday (barres de 15 minutes) ---------- */
+const LEV_KINDS = {
+  levtrend: {n: 'Tendance ×2', s: 'CAC 40 ×2 tant que l’indice est au-dessus de sa MM200', freq: 'd', type: 'd', rec: true,
+    d: 'Détient l’ETF CAC 40 ×2 (LVC) tant que le CAC 40 clôture au-dessus de sa moyenne 200 jours (marge de 1 % pour éviter les allers-retours), et passe en liquidités en dessous. Le levier n’est pris que dans les phases calmes et haussières, d’après « Leverage for the Long Run » (Gayed et Bilello, 2016).'},
+  levrot: {n: 'Rotation ×2', s: 'Le marché le plus fort sur 6 mois, à levier', freq: 'w', type: 'd',
+    d: 'Chaque fin de semaine, choisit entre CAC 40 ×2, Euro Stoxx 50 ×2, MSCI USA ×2 et Nasdaq-100 ×2 celui dont la hausse sur 6 mois est la plus forte, s’il est au-dessus de sa MM200 ; liquidités sinon. Ne change de marché que si l’écart dépasse 5 points.'},
+  levls: {n: 'Hausse ou baisse ×2', s: 'CAC 40 ×2 en hausse, inverse ×2 en baisse', freq: 'd', type: 'd',
+    d: 'CAC 40 au-dessus de sa MM200 : ETF ×2 (LVC). En dessous avec une baisse sur 3 mois : ETF inverse ×2 (BX4), qui gagne quand le CAC 40 baisse. Entre les deux : liquidités. La plus risquée : les faux départs coûtent double.'},
+  idmom: {n: 'Fin de séance', s: 'Intraday : la première demi-heure annonce la dernière', freq: 'i', type: 'i',
+    d: 'Si le CAC 40 a gagné plus de 0,2 % entre la clôture de la veille et 9 h 30, achète l’ETF ×2 à 17 h 00 et le revend à la clôture ; s’il a perdu plus de 0,2 %, fait de même avec l’inverse ×2. Jamais de position la nuit. D’après Gao, Han, Li et Zhou (2018).'},
+  idorb: {n: 'Cassure d’ouverture', s: 'Intraday : sortie du range des 30 premières minutes', freq: 'i', type: 'i',
+    d: 'Relève le plus haut et le plus bas du CAC 40 entre 9 h 00 et 9 h 30. Séance ouverte en hausse et barre de 15 minutes qui clôture au-dessus du plus haut : achat de l’ETF ×2 ; en baisse sous le plus bas : inverse ×2. Stop si l’indice repasse de l’autre côté du range, sinon sortie à la clôture. Une position par jour au plus.'}
+};
+const kindOf = k => BOT_KINDS[k] || LEV_KINDS[k] || null;
+const LEV_STRATS = {
+  levtrend({i, idx, cur}) { const ma = bSma(idx, i, 200); if (!(ma > 0)) return {target: null, why: 'historique insuffisant'};
+    const up = idx[i] > ma * (cur === 'LVC.PA' ? 0.99 : 1.01); return {target: up ? 'LVC.PA' : null, why: `CAC 40 ${pct(idx[i] / ma - 1, 1)} par rapport à sa MM200`}; },
+  levls({i, idx, cur}) { const ma = bSma(idx, i, 200), r3 = bRet(idx, i, 63); if (!(ma > 0)) return {target: null, why: 'historique insuffisant'};
+    const w = `CAC 40 ${pct(idx[i] / ma - 1, 1)} par rapport à sa MM200, ${pct(r3, 1)} sur 3 mois`;
+    if (idx[i] > ma * (cur === 'LVC.PA' ? 0.99 : 1.01)) return {target: 'LVC.PA', why: w};
+    if (idx[i] < ma * (cur === 'BX4.PA' ? 1.01 : 0.99) && r3 < 0) return {target: 'BX4.PA', why: w};
+    return {target: null, why: w}; },
+  levrot({i, C, cur}) { const el = [];
+    for (const s of ['LVC.PA', 'LVE.PA', 'CL2.PA', 'LQQ.PA']) { const c = C[s]; if (!c || !(c[i - 260] > 0)) continue; const ma = bSma(c, i, 200), r6 = bRet(c, i, 126); if (c[i] > ma && r6 > 0) el.push({s, r6}); }
+    el.sort((a, b) => b.r6 - a.r6); const now = el.find(e => e.s === cur); const best = el[0];
+    if (!best) return {target: null, why: 'aucun marché au-dessus de sa MM200 avec une hausse sur 6 mois'};
+    if (now && best.r6 - now.r6 < 0.05) return {target: cur, why: `${S.STK[cur] ? S.STK[cur].n : cur} : ${pct(now.r6, 0)} sur 6 mois`};
+    return {target: best.s, why: `${S.STK[best.s] ? S.STK[best.s].n : best.s} : ${pct(best.r6, 0)} sur 6 mois, le plus fort`}; }
+};
+function stratOf(k) {
+  if (BOT_STRATS[k]) return BOT_STRATS[k];
+  if (!LEV_STRATS[k]) return null;
+  return x => { const lev = new Set(botUniverse('lev')); const cur = [...x.held].find(s => lev.has(s)) || null; const r = LEV_STRATS[k]({...x, cur});
+    const sells = [...x.held].filter(s => s !== r.target); const buys = r.target && !x.held.has(r.target) ? [r.target] : []; const why = {};
+    for (const s of sells) why[s] = r.why; for (const s of buys) why[s] = r.why; return {sells, buys, why, on: true, target: r.target, note: r.why}; };
+}
+const INTRA_STRATS = {
+  idmom(day, pc) {
+    const ix = day['^FCHI'] || []; const k = day.m.indexOf(555); if (k < 0 || !ix[k] || !(pc > 0)) return null;
+    const r = ix[k][3] / pc - 1; if (Math.abs(r) < 0.002) return {skip: true, r, why: `CAC 40 ${pct(r, 2)} à 9 h 30 : pas de position`};
+    const ke = day.m.indexOf(1020); const side = r > 0 ? 'LVC.PA' : 'BX4.PA';
+    return {side, ein: ke, eout: day.m.length - 1, r, why: `CAC 40 ${pct(r, 2)} entre la clôture de la veille et 9 h 30`, plan: `achat de ${S.STK[side] ? S.STK[side].t : side} à 17 h 00, revente à la clôture`};
+  },
+  idorb(day) {
+    const ix = day['^FCHI'] || []; const k0 = day.m.indexOf(540), k1 = day.m.indexOf(555); if (k0 < 0 || k1 < 0 || !ix[k0] || !ix[k1]) return null;
+    const hi = Math.max(ix[k0][1], ix[k1][1]), lo = Math.min(ix[k0][2], ix[k1][2]); const up = ix[k1][3] > ix[k0][0]; const last = day.m.length - 1; const side = up ? 'LVC.PA' : 'BX4.PA';
+    for (let k = k1 + 1; k < last; k++) { const b = ix[k]; if (!b || !(up ? b[3] > hi : b[3] < lo)) continue;
+      let out = last, stop = false; for (let j = k + 1; j < last; j++) { const c = ix[j]; if (c && (up ? c[3] < lo : c[3] > hi)) { out = j + 1; stop = true; break; } }
+      return {side, ein: k + 1, eout: out, eoutOpen: stop, why: `cassure ${up ? 'du plus haut' : 'du plus bas'} des 30 premières minutes (${NF2.format(up ? hi : lo)})${stop ? ', stop touché' : ''}`}; }
+    return {skip: true, why: `pas de cassure du range ${NF2.format(lo)} – ${NF2.format(hi)}`, plan: `range ${NF2.format(lo)} – ${NF2.format(hi)}, ${up ? 'achat de LVC au-dessus' : 'achat de BX4 en dessous'}`};
+  }
+};
+function barPx(arr, k, f) { if (!arr || k < 0) return null; if (f === 'o') { for (let j = k; j < arr.length; j++) if (arr[j]) return {k: j, v: arr[j][0]}; return null; } for (let j = Math.min(k, arr.length - 1); j >= 0; j--) if (arr[j]) return {k: j, v: arr[j][3]}; return null; }
+function pcCAC(d) { const M = S.mkt; if (!M) return NaN; let i = M.dates.indexOf(d); if (i < 0) { i = M.dates.length; while (i > 0 && M.dates[i - 1] > d) i--; return M.idx[i - 1]; } return i > 0 ? M.idx[i - 1] : NaN; }
+async function intraData(force) {
+  if (S.intra && !force && Date.now() - (S.intraT || 0) < 10 * 60 * 1000) return S.intra;
+  try { const r = await fetch('data/intraday.json' + (force ? '?t=' + Date.now() : ''), {cache: 'no-cache'}); if (!r.ok) throw new Error(r.status); const I = await r.json(); if (!I || !I.days) throw new Error('format'); S.intra = I; S.intraT = Date.now(); }
+  catch (e) { if (!S.intra) S.intra = null; }
+  return S.intra;
+}
+function intraBacktest(kind, o, I) {
+  const pfx = {tier: 'classic', promo: {on: false}}; let cash = o.cap, fees = 0, orders = 0, trades = 0, wins = 0; const eq = [], dts = [];
+  for (const d of Object.keys(I.days).sort()) {
+    const day = I.days[d]; if (!day.m || !day.m.length || day.m[day.m.length - 1] < 1050) continue; const t = INTRA_STRATS[kind](day, pcCAC(d));
+    if (t && t.side) { const arr = day[t.side]; const a = barPx(arr, t.ein, 'o'), b = t.eoutOpen ? barPx(arr, t.eout, 'o') : barPx(arr, t.eout, 'c'); const st = S.STK[t.side];
+      if (a && b && b.k >= a.k && st) { const pb = Math.round(a.v * (1 + o.slip) * 1e4) / 1e4, ps = Math.round(b.v * (1 - o.slip) * 1e4) / 1e4; let q = Math.floor(cash / pb); while (q > 0 && costs('buy', q, pb, st, pfx, d).total > cash) q--;
+        if (q > 0) { const cb = costs('buy', q, pb, st, pfx, d), cs = costs('sell', q, ps, st, pfx, d); cash = r2(cash - cb.total + cs.total); fees += cb.fee + cs.fee; orders += 2; trades++; if (cs.total > cb.total) wins++; } } }
+    eq.push(cash); dts.push(d);
+  }
+  return {eq, dts, fees: r2(fees), taxes: 0, orders, trades, wins, inv: trades / Math.max(1, eq.length), held: []};
+}
+function levBench(dts, D, cap) { /* CAC 40 et ETF CAC 40 ×2 détenus sur les mêmes dates */
+  const pos = new Map(D.dates.map((d, i) => [d, i])); const lvc = D.C['LVC.PA']; const i0 = pos.get(dts[0]); const ix = [], lv = [];
+  if (i0 == null) return null; for (const d of dts) { const i = pos.get(d); ix.push(i == null ? NaN : cap * D.idx[i] / D.idx[i0]); lv.push(i == null || !lvc ? NaN : cap * lvc[i] / lvc[i0]); }
+  return {ix, lv};
+}
 const BOT_I0 = 262;
 function botBacktest(kind, o, D) {
-  const K = BOT_KINDS[kind]; const syms = botUniverse(o.uni).filter(s => D.C[s]); const idx = o.uni === 'cac' ? D.idx : (D.idx2 || D.idx);
+  const K = kindOf(kind); const strat = stratOf(kind); const sl = o.slip || 0; const syms = botUniverse(o.uni).filter(s => D.C[s]); const idx = o.uni === 'cac' || o.uni === 'lev' ? D.idx : (D.idx2 || D.idx);
   const N = D.dates.length; const i0 = Math.min(BOT_I0, N - 2); const pfx = {tier: o.tier || 'classic', promo: {on: !!o.promo, until: PROMO_UNTIL}};
   let cash = o.cap, fees = 0, taxes = 0, orders = 0, inv = 0, pend = null; const pos = {}, eq = [], dts = [];
   for (let i = i0; i < N; i++) {
     const d = D.dates[i];
     if (pend) {
-      for (const s of pend.sells) { const p = pos[s]; const px = D.C[s][i]; if (!p || !(px > 0)) continue; const c = costs('sell', p.q, px, S.STK[s], pfx, d); cash = r2(cash + c.total); fees += c.fee; delete pos[s]; orders++; }
+      for (const s of pend.sells) { const p = pos[s]; const px = D.C[s][i] * (1 - sl); if (!p || !(px > 0)) continue; const c = costs('sell', p.q, px, S.STK[s], pfx, d); cash = r2(cash + c.total); fees += c.fee; delete pos[s]; orders++; }
       let val = cash; for (const [s, p] of Object.entries(pos)) val += p.q * D.C[s][i]; const tgt = val / o.n;
-      for (const s of pend.buys) { const px = D.C[s][i]; if (pos[s] || !(px > 0)) continue; let q = Math.floor(Math.min(tgt, cash) / px); while (q > 0 && costs('buy', q, px, S.STK[s], pfx, d).total > cash) q--;
+      for (const s of pend.buys) { const px = D.C[s][i] * (1 + sl); if (pos[s] || !(px > 0)) continue; let q = Math.floor(Math.min(tgt, cash) / px); while (q > 0 && costs('buy', q, px, S.STK[s], pfx, d).total > cash) q--;
         if (q * px < BOT_MIN) continue; const c = costs('buy', q, px, S.STK[s], pfx, d); cash = r2(cash - c.total); fees += c.fee; taxes += c.ttf; pos[s] = {q, d}; orders++; }
       pend = null;
     }
     let v = cash; for (const [s, p] of Object.entries(pos)) v += p.q * D.C[s][i]; eq.push(v); dts.push(d); if (Object.keys(pos).length) inv++;
-    if (i < N - 1 && botDecides(d, D.dates[i + 1], K.freq)) { const r = BOT_STRATS[kind]({i, C: D.C, syms, held: new Set(Object.keys(pos)), n: o.n, idx}); if (r.sells.length || r.buys.length) pend = r; }
+    if (i < N - 1 && botDecides(d, D.dates[i + 1], K.freq)) { const r = strat({i, C: D.C, syms, held: new Set(Object.keys(pos)), n: o.n, idx}); if (r.sells.length || r.buys.length) pend = r; }
   }
   return {eq, dts, fees: r2(fees), taxes: r2(taxes), orders, inv: inv / Math.max(1, eq.length), held: Object.keys(pos)};
 }
@@ -837,8 +915,8 @@ async function botCompute() {
 }
 /* portefeuille piloté : décision à la clôture du dernier jour de la semaine (ou du mois), ordres au marché pour la séance suivante */
 function botRun(pf) {
-  const b = pf.bot; const K = BOT_KINDS[b.kind]; if (!K) return false;
-  const M = S.mkt, D = M.dates; const last = D.length - 1 - (M.asOf.final ? 0 : 1); const syms = botUniverse(b.uni); const idx = b.uni === 'cac' ? M.idx : (M.idx2 || M.idx);
+  const b = pf.bot; const K = kindOf(b.kind); if (!K) return false; if (K.type === 'i') return botRunIntra(pf);
+  const strat = stratOf(b.kind); const M = S.mkt, D = M.dates; const last = D.length - 1 - (M.asOf.final ? 0 : 1); const syms = botUniverse(b.uni); const idx = b.uni === 'cac' || b.uni === 'lev' ? M.idx : (M.idx2 || M.idx);
   let ch = false;
   for (let i = 0; i <= last; i++) {
     const d = D[i]; if (d <= (b.last || '') || d < b.start) continue;
@@ -847,30 +925,50 @@ function botRun(pf) {
       processOrders(pf);
       for (const o of pf.orders) if (o.status === 'open' && o.bot) { o.status = 'cancelled'; o.doneTs = new Date(parisToMs(d, '17:45')).toISOString(); o.reason = 'remplacé par la décision suivante'; }
       const pos = compute(pf).pos; const held = new Set(Object.keys(pos).filter(s => pos[s].qty > 0 && S.STK[s]));
-      const r = BOT_STRATS[b.kind]({i, C: M.closes, syms, held, n: b.n, idx});
+      const r = strat({i, C: M.closes, syms, held, n: b.n, idx});
       const placed = botOrders(pf, r, i, d, first);
-      b.lastDecision = {d, sells: placed.sells, buys: placed.buys, on: r.on};
+      b.lastDecision = {d, sells: placed.sells, buys: placed.buys, on: r.on, note: r.note || ''};
     }
     b.last = d; ch = true;
   }
   return ch;
 }
 function botOrders(pf, r, i, d, first) {
-  const M = S.mkt; let t0 = parisToMs(d, '17:45'); if (first) t0 = Math.max(t0, Date.now()); let k = 0; const T = () => new Date(t0 + 1000 * k++).toISOString();
+  const M = S.mkt; let t0 = parisToMs(d, '17:45'); if (first) t0 = Math.max(t0, Date.parse(pf.bot.since) || Date.now()); const sl = pf.bot.slip || 0; let k = 0; const T = () => new Date(t0 + 1000 * k++).toISOString();
   const c0 = compute(pf); let cash = c0.cash, val = c0.cash; let ns = 0, nb = 0;
   for (const [s, p] of Object.entries(c0.pos)) if (p.qty > 0 && M.closes[s]) val += p.qty * M.closes[s][i];
-  const mk = (s, side, qty) => { const st = S.STK[s]; const ses = nextTradingDay(d, calOf(st)); pf.orders.push({id: mkId('or_'), ts: T(), sym: s, side, type: 'mkt', qty, status: 'open', session: ses, validity: 'date', exp: addDays(ses, 6), bot: true, why: r.why[s] || ''}); };
+  const mk = (s, side, qty) => { const st = S.STK[s]; const ses = nextTradingDay(d, calOf(st)); pf.orders.push({id: mkId('or_'), ts: T(), sym: s, side, type: 'mkt', qty, status: 'open', session: ses, validity: 'date', exp: addDays(ses, 6), bot: true, why: r.why[s] || '', ...(sl ? {slip: sl} : {})}); };
   for (const s of r.sells) { const p = c0.pos[s]; if (!p || !(p.qty > 0)) continue; mk(s, 'sell', p.qty); cash += costs('sell', p.qty, M.closes[s][i], S.STK[s], pf, d).total; ns++; }
   const tgt = val / pf.bot.n;
-  for (const s of r.buys) { const st = S.STK[s]; const px = M.closes[s][i] * 1.02; let q = Math.floor(Math.min(tgt, cash) / px); while (q > 0 && costs('buy', q, px, st, pf, d).total > cash) q--;
+  for (const s of r.buys) { const st = S.STK[s]; const px = M.closes[s][i] * (1.02 + sl); let q = Math.floor(Math.min(tgt, cash) / px); while (q > 0 && costs('buy', q, px, st, pf, d).total > cash) q--;
     if (q * px < BOT_MIN) continue; mk(s, 'buy', q); cash -= costs('buy', q, px, st, pf, d).total; nb++; }
   return {sells: ns, buys: nb};
 }
-function botNext(b) { const K = BOT_KINDS[b.kind]; let d = marketState().session; if (b.last && d <= b.last) d = nextTradingDay(b.last); for (let k = 0; k < 40; k++) { const nx = nextTradingDay(d); if (botDecides(d, nx, K.freq)) return d; d = nx; } return d; }
+function botNext(b) { const K = kindOf(b.kind) || {freq: 'w'}; let d = marketState().session; if (b.last && d <= b.last) d = nextTradingDay(b.last); for (let k = 0; k < 40; k++) { const nx = nextTradingDay(d); if (botDecides(d, nx, K.freq)) return d; d = nx; } return d; }
+function botRunIntra(pf) { /* intraday : chaque séance terminée est rejouée barre par barre ; jamais de position la nuit */
+  const b = pf.bot; const I = S.intra; if (!I || Date.now() - (S.intraT || 0) > 10 * 60 * 1000) { intraData(true).then(x => { if (x) { processAll(); render(); } }); if (!I) return false; }
+  const today = nowParis().d; let ch = false;
+  for (const d of Object.keys(I.days).sort()) {
+    if (d < b.start || d <= (b.last || '')) continue; const day = I.days[d]; if (!day.m || !day.m.length) continue;
+    const done = day.m[day.m.length - 1] >= 1050 || d < today; const t = INTRA_STRATS[b.kind](day, pcCAC(d));
+    if (!done) { const plan = t ? (t.plan || t.why) : 'en attente des cours de 9 h 30'; if (!b.today || b.today.d !== d || b.today.plan !== plan) { b.today = {d, plan, why: t ? t.why : '', side: t && t.side ? t.side : null}; ch = true; } break; }
+    let trade = null;
+    if (t && t.side) { const arr = day[t.side]; const a = barPx(arr, t.ein, 'o'), z = t.eoutOpen ? barPx(arr, t.eout, 'o') : barPx(arr, t.eout, 'c'); const st = S.STK[t.side];
+      if (a && z && z.k >= a.k && st) { const sl = b.slip || 0; const c0 = compute(pf); const pb = Math.round(a.v * (1 + sl) * 1e4) / 1e4; let q = Math.floor(c0.cash / pb); while (q > 0 && costs('buy', q, pb, st, pf, d).total > c0.cash) q--;
+        if (q > 0) { const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; const mIn = day.m[a.k], mOut = z.k === day.m.length - 1 && !t.eoutOpen ? 1055 : day.m[z.k] + (t.eoutOpen ? 0 : 15);
+          const tsIn = new Date(parisToMs(d, hm(mIn))).toISOString(), tsOut = new Date(parisToMs(d, hm(Math.min(mOut, 1055)))).toISOString();
+          const ob = {id: mkId('or_'), ts: tsIn, sym: t.side, side: 'buy', type: 'mkt', qty: q, status: 'open', session: d, validity: 'day', exp: d, bot: true, why: t.why, slip: sl}; pf.orders.push(ob);
+          const tb = execute(pf, ob, a.v, d, tsIn, 'barre de ' + hmTxt(hm(mIn)));
+          if (tb) { const os = {id: mkId('or_'), ts: tsOut, sym: t.side, side: 'sell', type: 'mkt', qty: q, status: 'open', session: d, validity: 'day', exp: d, bot: true, why: t.eoutOpen ? 'stop : retour dans le range' : 'sortie à la clôture', slip: sl}; pf.orders.push(os);
+            const tsx = execute(pf, os, z.v, d, tsOut, t.eoutOpen ? 'barre de ' + hmTxt(hm(day.m[z.k])) : 'clôture'); if (tsx) trade = {sym: t.side, q, pin: tb.px, pout: tsx.px, net: r2((tsx.gross - tsx.fee) - (tb.gross + tb.fee))}; } } } }
+    b.last = d; b.lastDecision = {d, trade, why: t ? t.why : 'données incomplètes'}; if (b.today && b.today.d <= d) b.today = null; ch = true;
+  }
+  return ch;
+}
 function botLastFinal() { const M = S.mkt; return M.asOf.final ? M.dates[M.dates.length - 1] : M.dates[M.dates.length - 2]; }
 
 /* ============================== persistance (sur l'appareil) + copies automatiques + sauvegardes ============================== */
-const APP_VERSION = '3.0 du 28/11/2026 22:34';
+const APP_VERSION = '3.0 du 28/11/2026 23:05';
 const LS = {
   ok: true,
   get(k) { try { return JSON.parse(localStorage.getItem('peasim.v1.' + k)); } catch (e) { return null; } },
@@ -1048,6 +1146,10 @@ function drawChart(fig) {
     const o = botOpt(); const r = S.botRes && S.botRes[botKey(o.kind, o)]; const bm = S.botRes && S.botRes['bench|' + o.uni + '|' + botCap(o)]; if (!r || !bm) return;
     lineChart(fig, {n: r.eq.length, lines: [{v: r.eq, cls: 'price'}, {v: bm.ix, cls: 'bm1'}, {v: bm.ew, cls: 'bm2'}], pr: 58, xl: i => dA(r.dts[i]),
       tip: i => `<b>${esc(dS(r.dts[i]))}</b> · robot ${esc(eur(r.eq[i], 0))}<br><span class="muted">${esc(bm.ixn)} ${esc(eur(bm.ix[i], 0))} · univers ${esc(eur(bm.ew[i], 0))}</span>`});
+  } else if (kind === 'lev') {
+    const o = levOpt(); const r = S.botRes && S.botRes[levKey(o.kind, o)]; if (!r || !r.eq || !r.bm) return;
+    lineChart(fig, {n: r.eq.length, lines: [{v: r.eq, cls: 'price'}, {v: r.bm.ix, cls: 'bm1'}, {v: r.bm.lv, cls: 'bm2'}], pr: 58, xl: i => r.eq.length < 200 ? dDM(r.dts[i]) : dA(r.dts[i]),
+      tip: i => `<b>${esc(dS(r.dts[i]))}</b> · robot ${esc(eur(r.eq[i], 0))}<br><span class="muted">CAC 40 ${esc(eur(r.bm.ix[i], 0))} · ×2 détenu ${esc(eur(r.bm.lv[i], 0))}</span>`});
   } else if (kind === 'pfv') {
     const pf = curPf(); const ps = pf && perfSeries(pf); const svg = fig.querySelector('svg');
     if (!ps || ps.v.length < 2) { svg.setAttribute('viewBox', `0 0 ${fig.clientWidth} ${fig.clientHeight}`); svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" class="ax">La courbe se trace à chaque nouvelle séance</text>`; fig._g = null; return; }
@@ -1121,13 +1223,32 @@ function viewPf() {
     </section>
   </div>`;
 }
+function notifTxt(pf) { const n = pf.bot.notify; if (n && n.pending) return 'en attente de validation sur GitHub'; if (!n || !n.on) return 'désactivées · via l’app ntfy, robot par robot'; if (n.stale) return 'à revalider (portefeuille modifié) : décochez puis recochez'; return 'actives depuis le ' + dY(n.at.slice(0, 10)) + ' · ordres et exécutions'; }
+function ntfyTopic() { if (!S.settings.ntfy) { const a = 'abcdefghijkmnpqrstuvwxyz23456789'; let t = 'peasim-'; const r = (window.crypto && crypto.getRandomValues) ? crypto.getRandomValues(new Uint8Array(10)) : Array.from({length: 10}, () => Math.floor(Math.random() * 256)); for (const x of r) t += a[x % 32]; S.settings.ntfy = t; saveSettings(); } return S.settings.ntfy; }
+function ghRepo() { const h = location.hostname, p = location.pathname.split('/').filter(Boolean); return h.endsWith('.github.io') && p[0] ? {o: h.split('.')[0], r: p[0]} : {o: 'cedricbrtrd1', r: 'VirtualTrading'}; }
+const robotFile = pf => `robots/${pf.id}.json`;
+function notifStale(pf) { const n = pf && pf.bot && pf.bot.notify; if (n && n.on) n.stale = true; } /* la copie GitHub ne voit pas les ordres manuels ni les versements */
+function notifOff(pf) { const n = pf && pf.bot && pf.bot.notify; if (!n || !(n.on || n.pending)) return false; const g = ghRepo(); pf.bot.notify = {on: false, at: new Date().toISOString()};
+  window.open(`https://github.com/${g.o}/${g.r}/delete/main/${robotFile(pf)}`, '_blank', 'noopener'); return true; }
+const notifNote = id => { const pf = S.pfs[id]; const n = pf && pf.bot && pf.bot.notify; return n && (n.on || n.pending) ? ' Ses notifications seront aussi coupées : GitHub s\u2019ouvrira pour supprimer le fichier du robot.' : ''; };
+function compactPf(pf) { /* état de départ de la copie GitHub, au plus court (le lien GitHub porte tout le fichier) : espèces, lignes au prix de revient, ordres en attente, réglages du robot */
+  const c = compute(pf); const b = pf.bot;
+  const pos = Object.entries(c.pos).filter(([, p]) => p.qty > 0).map(([s0, p]) => [s0, p.qty, r2(p.cost)]);
+  const ord = pf.orders.filter(o => o.status === 'open').map(o => { const a = [o.sym, o.side === 'buy' ? 'b' : 's', o.qty, o.session, o.exp || null, o.ts, o.slip || 0];
+    if (o.type !== 'mkt' || o.validity !== 'date' || !o.bot) a.push(o.type, o.limit || 0, o.stop || 0, o.validity, o.bot ? 1 : 0); return a; });
+  const bot = {}; for (const k of ['on', 'kind', 'uni', 'n', 'slip', 'start', 'last', 'since']) if (b[k] !== undefined) bot[k] = b[k];
+  return {id: pf.id, name: pf.name, tier: pf.tier, promo: pf.promo, openDate: pf.openDate, cash: r2(c.cash), pos, ord, bot};
+}
+const robotCfg = pf => JSON.stringify({app: 'pea-simulateur', v: 2, topic: ntfyTopic(), activatedAt: new Date().toISOString(), method: S.settings.method, pf: compactPf(pf)});
 function botCard(pf) {
-  const b = pf.bot; const K = BOT_KINDS[b.kind] || {n: b.kind, freq: 'w'}; const ld = b.lastDecision; const open = pf.orders.filter(o => o.status === 'open' && o.bot).length;
+  const b = pf.bot; const K = kindOf(b.kind) || {n: b.kind, freq: 'w'}; const ld = b.lastDecision; const lev = b.uni === 'lev'; const held = lev ? Object.entries(compute(pf).pos).filter(([, p]) => p.qty > 0).map(([s0]) => S.STK[s0] ? S.STK[s0].n : s0) : []; const open = pf.orders.filter(o => o.status === 'open' && o.bot).length;
   return `<section class="card"><h2>Robot ${esc(K.n)} <span class="lab ${b.on ? 'b' : 'n'}">${b.on ? 'actif' : 'en pause'}</span></h2>
-    <div class="kv"><span>Valeurs</span><span>${b.uni === 'cac' ? 'CAC 40' : 'CAC 40 + Europe'} · ${b.n} lignes</span><span>Décisions</span><span>${K.freq === 'm' ? 'fin de mois' : 'fin de semaine'}, à la clôture</span>
-    <span>Prochaine décision</span><span>${b.on ? esc(dS(botNext(b))) : '—'}</span>${ld ? `<span>Dernière décision</span><span>${esc(dS(ld.d))} · ${ld.sells} vente${ld.sells > 1 ? 's' : ''}, ${ld.buys} achat${ld.buys > 1 ? 's' : ''}</span>` : ''}${open ? `<span>Ordres en attente</span><span>${open} (ouverture du ${esc(dS(pf.orders.find(o => o.status === 'open' && o.bot).session))})</span>` : ''}</div>
-    ${ld && ld.on === false ? `<p class="note">Indice sous sa MM200 : le robot ne fait pas de nouvel achat.</p>` : ''}
-    <p class="note">${b.on ? 'Le robot passe ses ordres seul, même app fermée : ils sont exécutés à l’ouverture de la séance suivante. Mettez-le en pause pour intervenir à la main.' : 'Robot en pause : vous gérez ce portefeuille à la main.'}</p>
+    <div class="kv">${lev ? `<span>Position</span><span>${esc(held.join(', ') || 'liquidités')}</span>` : `<span>Valeurs</span><span>${b.uni === 'cac' ? 'CAC 40' : 'CAC 40 + Europe'} · ${b.n} lignes</span>`}<span>Décisions</span><span>${K.freq === 'i' ? 'intraday, chaque séance' : K.freq === 'd' ? 'chaque séance, à la clôture' : K.freq === 'm' ? 'fin de mois, à la clôture' : 'fin de semaine, à la clôture'}</span>
+    ${K.freq === 'i' && b.on ? `<span>Aujourd'hui</span><span>${esc(b.today ? b.today.plan : 'en attente de la séance')}</span>` : ''}${K.freq === 'i' && ld ? `<span>Séance du ${esc(dS(ld.d))}</span><span class="${ld.trade ? cls(ld.trade.net) : ''}">${ld.trade ? esc(`${S.STK[ld.trade.sym] ? S.STK[ld.trade.sym].t : ld.trade.sym} ${pxv(ld.trade.pin, S.STK[ld.trade.sym])} → ${pxv(ld.trade.pout, S.STK[ld.trade.sym])}, ${eurS(ld.trade.net)}`) : 'pas de position'}</span>` : ''}
+    ${K.freq === 'i' ? '' : `<span>Prochaine décision</span><span>${b.on ? esc(dS(botNext(b))) : '—'}</span>`}${ld && K.freq !== 'i' ? `<span>Dernière décision</span><span>${esc(dS(ld.d))} · ${ld.sells} vente${ld.sells > 1 ? 's' : ''}, ${ld.buys} achat${ld.buys > 1 ? 's' : ''}</span>` : ''}${open ? `<span>Ordres en attente</span><span>${open} (ouverture du ${esc(dS(pf.orders.find(o => o.status === 'open' && o.bot).session))})</span>` : ''}</div>
+    ${ld && ld.on === false ? `<p class="note">Indice sous sa MM200 : le robot ne fait pas de nouvel achat.</p>` : ''}${ld && ld.note && K.freq !== 'i' ? `<p class="note">${esc(ld.note)}.</p>` : ''}${lev ? `<p class="note">ETF à levier ×2 : le gain comme la perte du jour sont doublés, et l’effet de levier s’érode quand le marché oscille.</p>` : ''}
+    <p class="note">${!b.on ? 'Robot en pause : vous gérez ce portefeuille à la main.' : K.freq === 'i' ? 'Le robot rejoue chaque séance terminée avec les cours de 15 minutes : achat et revente dans la journée, jamais de position la nuit.' : 'Le robot passe ses ordres seul, même app fermée : ils sont exécutés à l\u2019ouverture de la séance suivante. Mettez-le en pause pour intervenir à la main.'}</p>
+    <label class="tgl" style="margin-top:10px"><span>Notifications sur l'iPhone<small>${esc(notifTxt(pf))}</small></span><input type="checkbox" class="sw" data-notif="${esc(pf.id)}" ${b.notify && b.notify.on ? 'checked' : ''}></label>
     <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn line sm" data-act="botToggle" data-id="${esc(pf.id)}">${b.on ? 'Mettre en pause' : 'Reprendre'}</button>${b.on ? '' : `<button class="btn buy sm" data-act="picker">Passer un ordre</button>`}</div></section>`;
 }
 function storageBanner() {
@@ -1419,7 +1540,7 @@ function confirmOrder() {
   const o = {id: mkId('or_'), ts, sym: k.sym, side: k.side, type: k.type, qty: c.qty, status: 'open', session: ms.session, validity: c.immediate ? 'day' : k.validity};
   if (k.type === 'lmt') o.limit = num(k.limit); if (k.type === 'stp') o.stop = num(k.stop);
   o.exp = o.validity === 'day' ? ms.session : o.validity === 'date' ? k.until : null;
-  pf.orders.push(o);
+  pf.orders.push(o); notifStale(pf);
   let t = null;
   if (c.immediate) t = execute(pf, o, c.fill, ms.now.d, ts, Math.abs(num(k.ref) - c.a.last) > 1e-9 ? 'cours saisi' : 'dernier cours');
   savePf(pf); S.stack = [];
@@ -1471,7 +1592,7 @@ SHEETS.pfEdit = ({id, first}) => {
     <label class="tgl"><span>PEA ouvert depuis plus de 5 ans<small>Après 5 ans, les retraits sont possibles sans clôturer le plan.</small></span><input type="checkbox" class="sw" data-pe="over5" ${f.over5 ? 'checked' : ''}></label>
     ${f.over5 ? '' : `<div class="fld"><label for="pe-open">Date d'ouverture du PEA</label><div class="inp"><input type="date" id="pe-open" data-pe="openDate" value="${esc(f.openDate)}" max="${esc(nowParis().d)}"></div><p class="help">Sert au calcul de l'ancienneté.</p></div>`}
     ${rd ? `<div class="fld"><label for="pe-vers">Montant total versé sur le PEA (reprise)</label><div class="inp"><input id="pe-vers" data-pe="vers" inputmode="decimal" value="${esc(f.vers)}"><span class="u">€</span></div><p class="help">Ce que vous aviez réellement versé depuis l'ouverture au moment de la reprise. Le modifier ne touche ni aux positions ni aux espèces : seule la performance de départ change.</p></div>` : ''}
-    ${pf && pf.bot ? `<div class="card" style="margin-top:6px"><h2>Robot ${esc((BOT_KINDS[pf.bot.kind] || {}).n || '')}</h2><p class="muted" style="font-size:15px">${pf.bot.on ? 'Le robot gère ce portefeuille.' : 'Robot en pause.'} Arrêter le robot garde les positions : le portefeuille redevient manuel.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn line" data-act="botToggle" data-id="${esc(pf.id)}">${pf.bot.on ? 'Mettre en pause' : 'Reprendre'}</button><button class="btn danger" data-act="botStop" data-id="${esc(pf.id)}">Arrêter le robot</button></div></div>` : ''}
+    ${pf && pf.bot ? `<div class="card" style="margin-top:6px"><h2>Robot ${esc((kindOf(pf.bot.kind) || {}).n || '')}</h2><p class="muted" style="font-size:15px">${pf.bot.on ? 'Le robot gère ce portefeuille.' : 'Robot en pause.'} Arrêter le robot garde les positions : le portefeuille redevient manuel.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn line" data-act="botToggle" data-id="${esc(pf.id)}">${pf.bot.on ? 'Mettre en pause' : 'Reprendre'}</button><button class="btn danger" data-act="botStop" data-id="${esc(pf.id)}">Arrêter le robot</button></div></div>` : ''}
     ${pf && !pf.bot ? `<div class="card" style="margin-top:6px"><h2>Reprendre mon PEA réel</h2><p class="muted" style="font-size:15px">Saisissez vos lignes réelles au prix de revient, vos espèces et le montant versé, sans frais.</p><button class="btn line full" data-act="repOpen" data-id="${esc(pf.id)}">Saisir mes positions réelles</button></div>` : ''}
     ${pf ? `<div class="card" style="margin-top:6px"><h2>Zone sensible</h2><p class="muted" style="font-size:15px">Réinitialiser efface ordres et opérations et remet les versements à zéro.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn line" data-act="dupPf" data-id="${esc(pf.id)}">Dupliquer</button><button class="btn danger" data-act="askReset" data-id="${esc(pf.id)}">Réinitialiser</button><button class="btn danger" data-act="askDel" data-id="${esc(pf.id)}">Supprimer</button></div></div>` : ''}`;
   return sheetShell(pf ? 'Réglages du portefeuille' : 'Nouveau portefeuille', body, `<button class="btn pri full" data-act="savePf" data-id="${esc(id || '')}">${pf ? 'Enregistrer' : f.start === 'rep' ? 'Continuer : saisir mes positions' : 'Créer le portefeuille'}</button>`);
@@ -1538,6 +1659,7 @@ function updRep() {
   box.innerHTML = h; const b = $('#rp-go'); if (b) b.disabled = !!c.errs.length;
 }
 SHEETS.robot = ({view} = {}) => {
+  if ((S.ui.botMode || 'std') === 'lev') return levSheet(view);
   const o = botOpt(); const K = BOT_KINDS[o.kind]; const cap = botCap(o); const D = S.botData;
   const res = S.botRes && S.botRes[botKey(o.kind, o)]; const bm = S.botRes && S.botRes['bench|' + o.uni + '|' + cap];
   if (!res || !bm) setTimeout(botCompute, 40);
@@ -1557,7 +1679,7 @@ SHEETS.robot = ({view} = {}) => {
       <div class="card"><h2>Comparer les stratégies</h2><table class="cmp"><thead><tr><th></th><th>Par an</th><th>Perte max</th><th>Ordres / sem.</th></tr></thead><tbody>${rows}</tbody></table>
       <p class="note">${o.uni === 'cac' ? 'CAC 40' : 'CAC 40 + Europe'}, ${o.n} lignes, ${esc(eur(cap, 0))}, grille Saxo Classic${o.promo ? ' avec l’offre 0 €' : ''}.</p></div>`;
   }
-  const body = `<p class="muted" style="margin:0 0 12px;font-size:15px">Le robot gère un portefeuille fictif : grandes valeurs uniquement, sans levier. Il décide à la clôture du dernier jour de la semaine (ou du mois) et ses ordres au marché s'exécutent à l'ouverture suivante, avec le courtage et les taxes de Saxo.</p>
+  const body = `${view ? '' : botModeSeg()}<p class="muted" style="margin:0 0 12px;font-size:15px">Le robot gère un portefeuille fictif : grandes valeurs uniquement, sans levier. Il décide à la clôture du dernier jour de la semaine (ou du mois) et ses ordres au marché s'exécutent à l'ouverture suivante, avec le courtage et les taxes de Saxo.</p>
     <div class="fld"><span class="fl">Stratégie</span>${opts}<p class="help">${esc(K.d)}</p></div>
     <div class="fld"><span class="fl">Valeurs</span><div class="seg" style="margin:0"><button data-act="botU" data-k="cac" aria-pressed="${o.uni === 'cac'}">CAC 40</button><button data-act="botU" data-k="all" aria-pressed="${o.uni === 'all'}">CAC 40 + Europe</button></div></div>
     <div class="fld"><span class="fl">Nombre de lignes</span><div class="seg" style="margin:0">${BOT_N.map(n => `<button data-act="botN" data-k="${n}" aria-pressed="${o.n === n}">${n}</button>`).join('')}</div></div>
@@ -1571,6 +1693,67 @@ SHEETS.robot = ({view} = {}) => {
       <li>Les stratégies de très court terme (retour à la moyenne sur quelques jours) sont écartées : avec 2 € minimum et la TTF de 0,4 %, les frais absorbent l'essentiel du gain.</li></ul></div>
     <p class="note">Simulation sur ${D && D.long ? 'six ans' : 'deux ans'} de cours, grille Saxo et taxes comprises, exécution au cours de clôture du lendemain de la décision, dividendes non compris. Les valeurs testées sont les grandes capitalisations d'aujourd'hui : celles qui ont décroché entre-temps n'y figurent pas, ce qui flatte les résultats. Comparez surtout le robot à l'univers équipondéré. Les performances passées ne préjugent pas des performances futures ; ce n'est pas un conseil en investissement.</p>`;
   return sheetShell('Robot de trading', body, view ? `<button class="btn line full" data-act="close">Fermer</button>` : `<button class="btn pri full" data-act="botLaunch">Lancer le robot · ${esc(eur(cap, 0))}</button>`);
+};
+function botModeSeg() { const m = S.ui.botMode || 'std'; return `<div class="seg" style="margin:0 0 12px"><button data-act="botMode" data-k="std" aria-pressed="${m === 'std'}">Classique</button><button data-act="botMode" data-k="lev" aria-pressed="${m === 'lev'}">Levier et intraday</button></div>`; }
+function levOpt() { return S.ui.lev || (S.ui.lev = {kind: 'levtrend', cap: '10000', slip: 0.0005}); }
+const levKey = (k, o) => ['lev', k, botCap(o), o.slip].join('|');
+let levBusy = false;
+async function levCompute() {
+  if (levBusy) return; levBusy = true;
+  try { const o = levOpt(); const D = await botData(); const I = await intraData(); S.botRes = S.botRes || {};
+    for (const [k, K] of Object.entries(LEV_KINDS)) { const key = levKey(k, o); if (S.botRes[key]) continue; await sleep(10);
+      const r = K.type === 'i' ? (I ? intraBacktest(k, {cap: botCap(o), slip: o.slip}, I) : null) : botBacktest(k, {uni: 'lev', n: 1, cap: botCap(o), slip: o.slip}, D);
+      if (r && r.eq.length > 2) { r.st = botStats(r.eq, r.dts); r.bm = levBench(r.dts, K.type === 'i' ? {dates: S.mkt.dates, idx: S.mkt.idx, C: S.mkt.closes} : D, botCap(o)); } S.botRes[key] = r || {none: true}; } }
+  finally { levBusy = false; }
+  const top = S.stack[S.stack.length - 1]; if (top && top.type === 'robot') refreshSheet();
+}
+function levSheet(view) {
+  const o = levOpt(); const K = LEV_KINDS[o.kind]; const cap = botCap(o); const res = S.botRes && S.botRes[levKey(o.kind, o)];
+  const all = Object.keys(LEV_KINDS).map(k => [k, S.botRes && S.botRes[levKey(k, o)]]); if (all.some(([, r]) => !r)) setTimeout(levCompute, 40);
+  const opts = Object.entries(LEV_KINDS).map(([k, b]) => `<button class="botopt" data-act="levK" data-k="${k}" aria-pressed="${o.kind === k}"><span class="rad"></span><span><b>${esc(b.n)}${b.rec ? '<span class="tag">la plus étudiée</span>' : ''}</b><small>${esc(b.s)}</small></span></button>`).join('');
+  let sim = `<div class="card"><h2>Simulation</h2><p class="muted">Calcul sur les cours passés…</p></div>`;
+  if (res && res.none) sim = `<div class="card"><h2>Simulation</h2><p class="muted">Pas encore assez de barres de 15 minutes pour simuler cette stratégie.</p></div>`;
+  else if (res && res.st) {
+    const st = res.st, bm = res.bm, intra = K.type === 'i'; const fin = a => a ? a[a.length - 1] / a[0] - 1 : NaN;
+    sim = `<div class="card"><h2>Simulation <small>${esc(dDM(res.dts[0]))} ${res.dts[0].slice(0, 4)} → ${esc(dDM(res.dts[res.dts.length - 1]))} ${res.dts[res.dts.length - 1].slice(0, 4)}</small></h2>
+      <div class="fig" style="height:190px" data-chart="lev"><svg></svg><div class="tip"></div></div>
+      <div class="legend"><span class="lg st"><i style="background:var(--ink)"></i>Robot</span><span class="lg st"><i style="background:var(--ml)"></i>CAC 40</span><span class="lg st"><i style="background:#9fb0dc"></i>CAC 40 ×2 détenu</span></div>
+      <div class="kv" style="margin-top:12px"><span>Valeur finale</span><span class="${cls(st.tot)}">${esc(eur(res.eq[res.eq.length - 1], 0))}</span><span>Performance</span><span>${esc(pct(st.tot, 1))}${intra ? ` en ${res.eq.length} séances` : ` · ${esc(pct(st.cagr, 1))} par an`}</span>
+      <span>Perte maximale</span><span>${esc(pct(st.mdd, 1))}</span>${intra ? `<span>Positions prises</span><span>${res.trades} sur ${res.eq.length} séances · ${res.trades ? Math.round(100 * res.wins / res.trades) : 0} % gagnantes</span>` : `<span>Volatilité</span><span>${esc(pct(st.vol, 1).replace('+', ''))}</span><span>Temps investi</span><span>${esc(pct(res.inv, 0).replace('+', ''))}</span>`}
+      <span>Ordres</span><span>${res.orders} · ${esc(dec(res.orders / st.weeks, 1))} par semaine</span><span>Courtage</span><span>${esc(eur(res.fees, 0))}</span></div>
+      ${bm ? `<p class="note">Même période : CAC 40 ${esc(pct(fin(bm.ix), 1))}, ETF CAC 40 ×2 gardé tout du long ${esc(pct(fin(bm.lv), 1))}.</p>` : ''}</div>`;
+    const row = (k, b, r) => r && r.st ? `<tr class="${k === o.kind ? 'sel' : ''}"><td>${esc(b.n)}</td><td class="${cls(r.st.tot)}">${esc(pct(LEV_KINDS[k].type === 'i' ? r.st.tot : r.st.cagr, 1))}</td><td>${esc(pct(r.st.mdd, 0))}</td><td>${esc(dec(r.orders / r.st.weeks, 1))}</td></tr>` : '';
+    const dRows = all.filter(([k]) => LEV_KINDS[k].type === 'd').map(([k, r]) => row(k, LEV_KINDS[k], r)).join(''); const iRows = all.filter(([k]) => LEV_KINDS[k].type === 'i').map(([k, r]) => row(k, LEV_KINDS[k], r)).join('');
+    const d0 = all.find(([k, r]) => LEV_KINDS[k].type === 'd' && r && r.bm), i0 = all.find(([k, r]) => LEV_KINDS[k].type === 'i' && r && r.bm);
+    const bRows = (x, perYear) => { if (!x) return ''; const r = x[1], f = a => botStats(a, r.dts); const a = f(r.bm.ix), b = f(r.bm.lv); return a && b ? `<tr class="bm"><td>CAC 40</td><td>${esc(pct(perYear ? a.cagr : a.tot, 1))}</td><td>${esc(pct(a.mdd, 0))}</td><td>—</td></tr><tr class="bm"><td>CAC 40 ×2 détenu</td><td>${esc(pct(perYear ? b.cagr : b.tot, 1))}</td><td>${esc(pct(b.mdd, 0))}</td><td>—</td></tr>` : ''; };
+    sim += `<div class="card"><h2>Comparer</h2><table class="cmp"><thead><tr><th>Quotidiennes</th><th>Par an</th><th>Perte max</th><th>Ordres / sem.</th></tr></thead><tbody>${dRows}${bRows(d0, true)}</tbody></table>
+      ${iRows ? `<table class="cmp" style="margin-top:14px"><thead><tr><th>Intraday (${i0 ? i0[1].eq.length : '…'} séances)</th><th>Total</th><th>Perte max</th><th>Ordres / sem.</th></tr></thead><tbody>${iRows}${bRows(i0, false)}</tbody></table>` : ''}
+      <p class="note">${esc(eur(cap, 0))}, courtage Saxo Classic, écart achat-vente estimé ${dec(o.slip * 100, 2)} % par ordre. Intraday : seules les dernières séances sont disponibles en barres de 15 minutes ; la période s'allongera chaque jour.</p></div>`;
+  }
+  const body = `${view ? '' : botModeSeg()}<p class="muted" style="margin:0 0 12px;font-size:15px">Le second robot reste dans le cadre du PEA : le levier passe par des ETF ×2 éligibles (CAC 40, Euro Stoxx 50, MSCI USA, Nasdaq-100) et l'ETF inverse ×2 sur le CAC 40, sans vente à découvert. Il gère une seule ligne à la fois, avec tout le capital.</p>
+    <div class="fld"><span class="fl">Stratégie</span>${opts}<p class="help">${esc(K.d)}</p></div>
+    <div class="fld"><label for="lev-cap">Capital de départ</label><div class="inp"><input id="lev-cap" data-lev="cap" inputmode="decimal" value="${esc(o.cap)}"><span class="u">€</span></div></div>
+    <div class="fld"><span class="fl">Écart achat-vente estimé (par ordre)</span><div class="seg" style="margin:0">${[0, 0.0005, 0.001].map(v => `<button data-act="levSlip" data-k="${v}" aria-pressed="${o.slip === v}">${dec(v * 100, 2)} %</button>`).join('')}</div><p class="help">Le simulateur n'a pas la fourchette réelle : en intraday, elle pèse autant que le courtage.</p></div>
+    ${sim}
+    <div class="card"><h2>Ce qu'il faut savoir</h2><ul class="why2">
+      <li>Un ETF ×2 double le mouvement de chaque jour : sur plusieurs semaines, un marché qui oscille l'érode, même s'il finit à plat. C'est pourquoi les trois stratégies quotidiennes ne prennent le levier qu'en tendance.</li>
+      <li>Levier et moyenne 200 jours : sur le S&P 500 depuis 1928, être à ×2 au-dessus de la moyenne et en liquidités en dessous a fait mieux que l'indice ajusté du risque, avant frais de changement de position.</li>
+      <li>Intraday : l'effet « première demi-heure » est documenté sur les ETF américains et sur de nombreux marchés ; la cassure d'ouverture affiche de beaux résultats bruts, mais une réplication sur plusieurs indices, dont le DAX, ne laisse plus rien une fois les frais payés.</li>
+      <li>Chez les particuliers, l'intraday perd presque toujours : au Brésil, 97 % des day traders qui ont persisté plus de 300 jours ont perdu de l'argent.</li></ul></div>
+    <p class="note">Simulation pédagogique sur données passées, dividendes non compris, ETF à levier simulés à leur cours réel. Les performances passées ne préjugent pas des performances futures ; ce n'est pas un conseil en investissement.</p>`;
+  return sheetShell('Robot de trading', body, view ? `<button class="btn line full" data-act="close">Fermer</button>` : `<button class="btn pri full" data-act="levLaunch">Lancer le robot · ${esc(eur(cap, 0))}</button>`);
+}
+SHEETS.notif = ({id}) => {
+  const pf = S.pfs[id]; if (!pf || !pf.bot) return sheetShell('Notifications', '<p class="empty">Robot introuvable.</p>'); const topic = ntfyTopic(); const n = pf.bot.notify || {}; const file = robotFile(pf);
+  const body = `<p class="muted" style="font-size:15px;margin:0 0 12px">Une copie de « ${esc(pf.name)} » tourne sur GitHub après chaque relevé des cours (toutes les 15 minutes en séance, puis le soir) et vous envoie une notification à chaque ordre et à chaque exécution, même app fermée.</p>
+    ${n.stale ? `<ul class="errs"><li class="w">Le portefeuille a changé depuis l’activation (ordre manuel, versement, pause) : supprimez l’ancien fichier sur GitHub, puis validez le nouveau pour que la copie reparte de l’état actuel.</li></ul>` : ''}
+    <div class="card"><h2>1. Installer ntfy</h2><p class="muted" style="font-size:15px">Application gratuite, sans compte, qui reçoit les notifications.</p><a class="btn ghost full" href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">Ouvrir l'App Store</a></div>
+    <div class="card"><h2>2. S'abonner à votre sujet</h2><p class="muted" style="font-size:15px">Dans ntfy, touchez + puis collez ce nom de sujet (serveur ntfy.sh, proposé par défaut). Le même sujet sert pour tous vos robots.</p><div class="kv"><span>Sujet</span><span style="user-select:all">${esc(topic)}</span></div><button class="btn line full" style="margin-top:10px" data-act="copyTopic">Copier le sujet</button></div>
+    <div class="card"><h2>3. Valider sur GitHub</h2><p class="muted" style="font-size:15px">GitHub s'ouvre avec le fichier du robot déjà rempli : touchez « Commit changes » (deux fois si GitHub le redemande). Si l'app GitHub s'ouvre sans formulaire, rouvrez le lien dans Safari.</p><button class="btn pri full" data-act="notifGo" data-id="${esc(pf.id)}">Ouvrir GitHub</button>
+      <p class="note">GitHub indique que le fichier existe déjà ? Supprimez d'abord l'ancien. Formulaire vide ? Créez le fichier ${esc(file)} à la main (Add file → Create new file) et collez-y le contenu copié.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn line sm" data-act="notifDel" data-id="${esc(pf.id)}">Supprimer l'ancien fichier</button><button class="btn line sm" data-act="copyCfg" data-id="${esc(pf.id)}">Copier le contenu</button></div></div>
+    <p class="note">Une notification de bienvenue arrive quelques minutes après la validation. Le fichier du robot est visible dans le dépôt, qui est public : il contient le nom du sujet et l'état du robot (positions et ordres fictifs), rien de personnel. Pour arrêter, décochez l'interrupteur : GitHub s'ouvre pour supprimer le fichier.</p>`;
+  return sheetShell('Notifications du robot', body, `<button class="btn line" data-act="back">Plus tard</button><button class="btn pri" data-act="notifDone" data-id="${esc(pf.id)}">C'est validé</button>`);
 };
 function backupCard() {
   const lb = LS.get('lastBackup'); const L = snapList();
@@ -1646,7 +1829,7 @@ function render() {
   main.innerHTML = (VIEWS[S.view] || viewPf)();
   if (focus) { const el = document.getElementById(focus); if (el && el.tagName === 'INPUT' && main.contains(el)) { el.focus(); try { el.setSelectionRange(caret, caret); } catch (e) { /* type sans sélection */ } } }
   mountCharts(main); renderTabs();
-  const top = S.stack[S.stack.length - 1]; if (top && !['ticket', 'pfEdit', 'cash', 'review', 'ask', 'csvBox', 'reprise', 'importBox', 'robot'].includes(top.type)) refreshSheet();
+  const top = S.stack[S.stack.length - 1]; if (top && !['ticket', 'pfEdit', 'cash', 'review', 'ask', 'csvBox', 'reprise', 'importBox', 'robot', 'notif'].includes(top.type)) refreshSheet();
 }
 function renderTabs() {
   const pf = curPf(); const n = pf ? pf.orders.filter(o => o.status === 'open').length : 0;
@@ -1705,11 +1888,11 @@ const ACT = {
       if (isRep) { S.ui.pe = null; S.stack = []; go('pf'); newRep(); openSheet('reprise'); return; } toast('Portefeuille créé'); }
     S.ui.pe = null; closeSheet(true); go('pf');
   },
-  dupPf: el => { const src = S.pfs[el.dataset.id]; if (!src) return; const pf = clone(src); pf.id = mkId('pf_'); pf.name = (src.name + ' (copie)').slice(0, 40); pf.createdAt = new Date().toISOString(); pf.rev = 0; S.pfs[pf.id] = pf; S.settings.cur = pf.id; savePf(pf); saveSettings(); S.ui.pe = null; closeSheet(true); toast('Portefeuille dupliqué'); render(); },
-  askReset: el => openSheet('ask', {title: 'Réinitialiser ?', text: 'Toutes les opérations, ordres et versements de ce portefeuille seront effacés. Cette action est définitive.', ok: 'Réinitialiser', act: 'doReset', id: el.dataset.id}),
-  askDel: el => openSheet('ask', {title: 'Supprimer ce portefeuille ?', text: 'Le portefeuille et tout son historique seront supprimés définitivement.', ok: 'Supprimer', act: 'doDel', id: el.dataset.id}),
-  doReset: el => { const pf = S.pfs[el.dataset.id]; if (!pf) return; snapshot('avant réinitialisation'); pf.tx = []; pf.orders = []; savePf(pf); S.ui.pe = null; closeSheet(true); toast('Portefeuille réinitialisé : faites un versement'); render(); },
-  doDel: el => { snapshot('avant suppression'); removePf(el.dataset.id); S.ui.pe = null; closeSheet(true); toast('Portefeuille supprimé'); render(); },
+  dupPf: el => { const src = S.pfs[el.dataset.id]; if (!src) return; const pf = clone(src); if (pf.bot) delete pf.bot.notify; pf.id = mkId('pf_'); pf.name = (src.name + ' (copie)').slice(0, 40); pf.createdAt = new Date().toISOString(); pf.rev = 0; S.pfs[pf.id] = pf; S.settings.cur = pf.id; savePf(pf); saveSettings(); S.ui.pe = null; closeSheet(true); toast('Portefeuille dupliqué'); render(); },
+  askReset: el => openSheet('ask', {title: 'Réinitialiser ?', text: 'Toutes les opérations, ordres et versements de ce portefeuille seront effacés. Cette action est définitive.' + notifNote(el.dataset.id), ok: 'Réinitialiser', act: 'doReset', id: el.dataset.id}),
+  askDel: el => openSheet('ask', {title: 'Supprimer ce portefeuille ?', text: 'Le portefeuille et tout son historique seront supprimés définitivement.' + notifNote(el.dataset.id), ok: 'Supprimer', act: 'doDel', id: el.dataset.id}),
+  doReset: el => { const pf = S.pfs[el.dataset.id]; if (!pf) return; snapshot('avant réinitialisation'); const off = notifOff(pf); pf.tx = []; pf.orders = []; savePf(pf); S.ui.pe = null; closeSheet(true); toast(off ? 'Portefeuille réinitialisé · supprimez le fichier du robot sur GitHub' : 'Portefeuille réinitialisé : faites un versement'); render(); },
+  doDel: el => { snapshot('avant suppression'); const off = notifOff(S.pfs[el.dataset.id]); removePf(el.dataset.id); S.ui.pe = null; closeSheet(true); toast(off ? 'Portefeuille supprimé · supprimez aussi le fichier du robot sur GitHub' : 'Portefeuille supprimé'); render(); },
   cash: el => openSheet('cash', {kind: el.dataset.kind}),
   cashQuick: el => { const i = $('#cash-amt'); if (i) i.value = el.dataset.v; },
   doCash: el => {
@@ -1717,7 +1900,7 @@ const ACT = {
     if (!(amt > 0)) { toast('Indiquez un montant'); return; } const v = valuation(pf);
     if (kind === 'dep' && v.dep + amt > CEILING + 0.001) { toast('Plafond de 150 000 € de versements dépassé'); return; }
     if (kind === 'wd' && amt > r2(v.cash - reserved(pf)) + 0.001) { toast('Espèces disponibles insuffisantes'); return; }
-    pf.tx.push({id: mkId('tx_'), ts: new Date().toISOString(), d: nowParis().d, type: kind, amt}); savePf(pf); closeSheet(true); toast(kind === 'dep' ? 'Versement de ' + eur(amt) + ' effectué' : 'Retrait de ' + eur(amt) + ' effectué'); render();
+    pf.tx.push({id: mkId('tx_'), ts: new Date().toISOString(), d: nowParis().d, type: kind, amt}); notifStale(pf); savePf(pf); closeSheet(true); toast(kind === 'dep' ? 'Versement de ' + eur(amt) + ' effectué' : 'Retrait de ' + eur(amt) + ' effectué'); render();
   },
   pfRange: el => { S.settings.pfRange = el.dataset.k; saveSettings(); render(); },
   range: el => { S.settings.range = el.dataset.k; saveSettings(); refreshSheet(); },
@@ -1725,10 +1908,28 @@ const ACT = {
   ir: el => { S.ui.ir = el.dataset.k; render(); },
   ix: el => { S.ui.ix = el.dataset.k; render(); },
   robot: () => { botOpt(); openSheet('robot'); },
+  botMode: el => { S.ui.botMode = el.dataset.k; refreshSheet(); },
+  copyTopic: async () => { try { await navigator.clipboard.writeText(ntfyTopic()); toast('Sujet copié : collez-le dans ntfy'); } catch (e) { toast('Sujet : ' + ntfyTopic()); } },
+  copyCfg: async el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; try { await navigator.clipboard.writeText(robotCfg(pf)); pf.bot.notify = {on: false, pending: true}; savePf(pf); toast('Contenu copié : collez-le dans ' + robotFile(pf)); render(); refreshSheet(); } catch (e) { toast('Copie impossible : utilisez « Ouvrir GitHub »'); } },
+  notifDel: el => { const pf = S.pfs[el.dataset.id]; if (!pf) return; const g = ghRepo(); window.open(`https://github.com/${g.o}/${g.r}/delete/main/${robotFile(pf)}`, '_blank', 'noopener'); },
+  notifGo: el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; const g = ghRepo(); pf.bot.notify = {on: false, pending: true}; savePf(pf); render();
+    window.open(`https://github.com/${g.o}/${g.r}/new/main?filename=${encodeURIComponent(robotFile(pf))}&value=${encodeURIComponent(robotCfg(pf))}`, '_blank', 'noopener'); },
+  notifDone: el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; const n = pf.bot.notify || {}; if (!n.pending) { toast('Ouvrez d\u2019abord GitHub pour valider le fichier du robot'); return; } pf.bot.notify = {on: true, at: new Date().toISOString()}; savePf(pf); closeSheet(true); toast('Notifications activées pour ' + pf.name + ' : bienvenue dans ntfy d\u2019ici quelques minutes'); render(); },
+  levK: el => { levOpt().kind = el.dataset.k; refreshSheet(); },
+  levSlip: el => { levOpt().slip = +el.dataset.k; refreshSheet(); },
+  levLaunch: () => {
+    const o = levOpt(); const cap = num(o.cap); if (!(cap >= 1000) || cap > CEILING) { toast('Capital entre 1 000 et 150 000 €'); return; }
+    const K = LEV_KINDS[o.kind]; const n0 = Object.keys(S.pfs).length; const now = nowParis();
+    const start = K.type === 'i' ? (isTradingDay(now.d) && now.min < 540 ? now.d : nextTradingDay(now.d)) : botLastFinal();
+    const pf = newPf({name: 'Robot ' + K.n, color: COLORS[(n0 + 2) % COLORS.length], deposit: cap, tier: 'classic', promo: false, until: PROMO_UNTIL, openDate: now.d});
+    pf.bot = {on: true, kind: o.kind, uni: 'lev', n: 1, slip: o.slip, start, last: null, since: new Date().toISOString()};
+    S.pfs[pf.id] = pf; S.settings.cur = pf.id; processAll(); savePf(pf); saveSettings(); S.stack = []; renderSheet(false); go('pf');
+    toast(K.type === 'i' ? `Robot lancé : il interviendra pendant la séance du ${dS(start)}` : (pf.orders.some(x => x.bot && x.status === 'open') ? `Robot lancé : ordre pour l’ouverture du ${dS(pf.orders.find(x => x.bot).session)}` : 'Robot lancé : pas de position pour l’instant (conditions non réunies)'));
+  },
   botK: el => { botOpt().kind = el.dataset.k; refreshSheet(); },
   botU: el => { botOpt().uni = el.dataset.k; refreshSheet(); },
   botN: el => { botOpt().n = +el.dataset.k; refreshSheet(); },
-  botSim: el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; const b = pf.bot; S.ui.bot = {kind: b.kind, uni: b.uni, n: b.n, cap: String(Math.round(compute(pf).dep) || 10000), promo: !!(pf.promo && pf.promo.on)}; openSheet('robot', {view: true}); },
+  botSim: el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; const b = pf.bot; if (b.uni === 'lev') { S.ui.botMode = 'lev'; S.ui.lev = {kind: b.kind, cap: String(Math.round(compute(pf).dep) || 10000), slip: b.slip || 0}; openSheet('robot', {view: true}); return; } S.ui.botMode = 'std'; S.ui.bot = {kind: b.kind, uni: b.uni, n: b.n, cap: String(Math.round(compute(pf).dep) || 10000), promo: !!(pf.promo && pf.promo.on)}; openSheet('robot', {view: true}); },
   botLaunch: () => {
     const o = botOpt(); const cap = num(o.cap); if (!(cap >= 1000) || cap > CEILING) { toast('Capital entre 1 000 et 150 000 €'); return; }
     const K = BOT_KINDS[o.kind]; const n0 = Object.keys(S.pfs).length;
@@ -1741,9 +1942,10 @@ const ACT = {
   botToggle: el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; const b = pf.bot; b.on = !b.on;
     if (!b.on) { for (const o of pf.orders) if (o.status === 'open' && o.bot) { o.status = 'cancelled'; o.doneTs = new Date().toISOString(); o.reason = 'robot en pause'; } }
     else { b.start = botLastFinal(); b.last = null; processAll(); }
-    savePf(pf); S.ui.pe = null; if (S.stack.length && S.stack[S.stack.length - 1].type === 'pfEdit') closeSheet(true); toast(b.on ? 'Robot relancé' : 'Robot en pause'); render(); },
+    const off = !b.on && notifOff(pf); if (b.on) notifStale(pf);
+    savePf(pf); S.ui.pe = null; if (S.stack.length && S.stack[S.stack.length - 1].type === 'pfEdit') closeSheet(true); toast(b.on ? 'Robot relancé' : off ? 'Robot en pause · supprimez son fichier sur GitHub pour couper les notifications' : 'Robot en pause'); render(); },
   botStop: el => { const pf = S.pfs[el.dataset.id]; if (!pf || !pf.bot) return; snapshot('avant arrêt du robot'); for (const o of pf.orders) if (o.status === 'open' && o.bot) { o.status = 'cancelled'; o.doneTs = new Date().toISOString(); o.reason = 'robot arrêté'; }
-    delete pf.bot; savePf(pf); S.ui.pe = null; closeSheet(true); toast('Robot arrêté : le portefeuille redevient manuel'); render(); },
+    const off = notifOff(pf); delete pf.bot; savePf(pf); S.ui.pe = null; closeSheet(true); toast(off ? 'Robot arrêté · supprimez son fichier sur GitHub pour couper les notifications' : 'Robot arrêté : le portefeuille redevient manuel'); render(); },
   grp: el => { S.settings.grp = el.dataset.k; S.ui.ix = null; if (S.ui.sf !== 'all' && false) S.ui.sf = 'all'; saveSettings(); render(); },
   pg: el => { S.ui.pg = el.dataset.k; const p = $('#plist'); if (p) { p.innerHTML = pickerRows(pickerList()); document.querySelectorAll('[data-act=pg]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.k === S.ui.pg))); } },
   mf: el => { S.ui.mf = el.dataset.k; render(); },
@@ -1794,6 +1996,11 @@ document.addEventListener('input', e => {
     updTicket(); return; }
   if (t.dataset.rpl !== undefined && S.ui.rp) { const l = S.ui.rp.lines[+t.dataset.rpl]; if (!l) return; l[t.dataset.f] = t.value; if (t.dataset.f === 'sym') refreshSheet(); else updRep(); return; }
   if (t.dataset.rp && S.ui.rp) { if (t.dataset.rp === 'reset') S.ui.rp.reset = t.checked; else S.ui.rp[t.dataset.rp] = t.value; updRep(); return; }
+  if (t.dataset.notif) { const pf = S.pfs[t.dataset.notif]; if (!pf || !pf.bot) return;
+    if (t.checked) { t.checked = !!(pf.bot.notify && pf.bot.notify.on); openSheet('notif', {id: pf.id}); }
+    else { const g = ghRepo(); pf.bot.notify = {on: false, at: new Date().toISOString()}; savePf(pf); window.open(`https://github.com/${g.o}/${g.r}/delete/main/${robotFile(pf)}`, '_blank', 'noopener'); toast('Confirme la suppression sur GitHub (« Commit changes »)'); render(); }
+    return; }
+  if (t.dataset.lev && S.ui.lev) { S.ui.lev.cap = t.value; return; }
   if (t.dataset.bot && S.ui.bot) { if (t.dataset.bot === 'promo') { S.ui.bot.promo = t.checked; refreshSheet(); } else S.ui.bot.cap = t.value; return; }
   if (t.dataset.pe && S.ui.pe) { const f = t.dataset.pe; if (f === 'promo' || f === 'over5') { S.ui.pe[f] = t.checked; refreshSheet(); } else S.ui.pe[f] = t.value; }
 });
@@ -1802,6 +2009,7 @@ document.addEventListener('change', e => {
   if (t.id === 'impFile' && t.files && t.files[0]) { const f = t.files[0]; if (f.size > 5e6) { toast('Fichier trop volumineux'); return; } f.text().then(importData).catch(() => toast('Lecture du fichier impossible')); return; }
   if (t.id === 'ms') { S.ui.ms = t.value; render(); }
   if (t.dataset.bot === 'cap' && S.ui.bot) refreshSheet();
+  if (t.dataset.lev === 'cap' && S.ui.lev) refreshSheet();
   if (t.dataset.tk === 'validity' && S.ui.tk) { S.ui.tk.validity = t.value; refreshSheet(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.stack.length) closeSheet(false); });
@@ -1811,7 +2019,7 @@ setInterval(() => { if (S.hist && !document.hidden) loadLive(false); }, 3 * 60 *
 setInterval(() => { if (S.mkt && !document.hidden) { processAll(); renderTabs(); } }, 5 * 60 * 1000);
 
 /* ============================== démarrage ============================== */
-if (location.hostname === '127.0.0.1') window.__t = {S, buildMarket, processAll, render, compute, valuation, importData, backupText, snapshot, snapList, restoreSnap, costs, marketState, isTradingDay, taxOf, initLocal, botBacktest, botStats, botData, botBench, BOT_STRATS, BOT_KINDS, botRun, botUniverse};
+if (location.hostname === '127.0.0.1') window.__t = {S, buildMarket, processAll, render, compute, valuation, importData, backupText, snapshot, snapList, restoreSnap, costs, marketState, isTradingDay, taxOf, initLocal, botBacktest, botStats, botData, botBench, BOT_STRATS, BOT_KINDS, botRun, botUniverse, intraBacktest, LEV_KINDS, levBench, intraData, botRunIntra, INTRA_STRATS, pcCAC, eur, pxf, pxv, dS, hmTxt, tsTxt, compactPf, robotCfg};
 (async () => {
   const k = Object.keys(HASH).find(x => HASH[x] === location.hash.slice(1)); if (k) S.view = k;
   render();

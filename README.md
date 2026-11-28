@@ -36,6 +36,34 @@ Un portefeuille peut être confié à un robot : **Signaux → Robot de trading*
 
 Achat seulement en tête de classement mais conservation tant que la valeur reste dans le double du classement : c'est la technique la plus efficace pour limiter les frais de rotation (Novy-Marx et Velikov, 2016). Limites de la simulation : les valeurs testées sont les grandes capitalisations d'aujourd'hui (biais du survivant), les dividendes ne sont pas comptés et l'exécution est simulée au cours de clôture du lendemain de la décision. Ce n'est pas un conseil en investissement.
 
+### Robot n° 2 : levier et intraday
+
+Dans la fiche du robot, l'onglet **Levier et intraday** propose un second robot, à comparer au premier. Il reste dans le cadre du PEA : pas de vente à découvert ni de produit à effet de levier hors PEA, mais des ETF éligibles à levier ×2 (Amundi CAC 40 ×2 `LVC`, Euro Stoxx 50 ×2 `LVE`, MSCI USA ×2 `CL2`, Nasdaq-100 ×2 `LQQ`) et l'ETF inverse ×2 du CAC 40 (`BX4`), sans TTF.
+
+| Stratégie | Règle | Rythme |
+|---|---|---|
+| Tendance ×2 (recommandée) | ETF CAC 40 ×2 tant que le CAC 40 clôture au-dessus de sa MM200 (marge de 1 %), liquidités sinon — d'après Gayed et Bilello (2016) | chaque séance, à la clôture |
+| Rotation ×2 | le plus fort sur 6 mois des quatre ETF ×2, s'il est au-dessus de sa MM200 ; changement seulement au-delà de 5 points d'écart | fin de semaine |
+| Hausse ou baisse ×2 | ×2 au-dessus de la MM200 ; inverse ×2 en dessous si le CAC 40 baisse sur 3 mois ; liquidités entre les deux | chaque séance |
+| Fin de séance (intraday) | CAC 40 à plus ou moins 0,2 % à 9 h 30 par rapport à la veille : achat du ×2 (ou de l'inverse ×2) à 17 h 00, revente à la clôture — d'après Gao, Han, Li et Zhou (2018) | chaque séance |
+| Cassure d'ouverture (intraday) | sortie du range 9 h 00 – 9 h 30 du CAC 40 : achat du ×2 ou de l'inverse ×2, stop si l'indice revient dans le range, sinon vente à la clôture | chaque séance |
+
+Les stratégies quotidiennes sont simulées sur cinq ans ; les stratégies intraday sur les barres de 15 minutes disponibles (`data/intraday.json`, une soixantaine de séances au départ, puis complété à chaque relevé). Un glissement de 0,05 % par ordre est compté en plus des frais (réglable). Jamais de position la nuit en intraday. La fiche rappelle ce que disent les études : l'effet de levier s'érode quand le marché oscille, et la très grande majorité des particuliers qui font de l'intraday perdent de l'argent après frais.
+
+### Notifications des robots
+
+Chaque robot a son interrupteur **Notifications sur l'iPhone**, sur sa carte. Les notifications passent par l'app gratuite [ntfy](https://apps.apple.com/app/ntfy/id1625396347) (sans compte) :
+
+1. installer ntfy et s'abonner au sujet affiché par l'app (le même pour tous les robots) ;
+2. toucher **Ouvrir GitHub** : la page de création du fichier `robots/<identifiant>.json` s'ouvre, déjà remplie ; valider avec **Commit changes** ;
+3. revenir dans l'app et toucher **C'est validé**.
+
+Ce fichier contient l'état du robot au moment de l'activation (espèces, lignes, ordres en attente, réglages). Après chaque relevé de cours, l'action GitHub exécute le code même de l'app avec Node (`scripts/robots.mjs`), rejoue le robot et envoie sur ntfy les nouveaux ordres et les exécutions (et, pour les robots intraday, le plan de la séance et son résultat). Une notification de bienvenue arrive quelques minutes après la validation.
+
+- Pour arrêter : décocher l'interrupteur, GitHub s'ouvre pour supprimer le fichier. Mettre le robot en pause, l'arrêter, réinitialiser ou supprimer le portefeuille propose aussi cette suppression.
+- Un ordre manuel ou un versement sur le portefeuille du robot n'est pas vu par la copie GitHub : la carte indique alors « à revalider » (décocher puis recocher).
+- Le dépôt étant public, le fichier et le nom du sujet sont visibles : ils ne contiennent que des positions et des ordres fictifs. Ce qui a déjà été notifié est gardé dans le cache des actions GitHub.
+
 ## Reprendre son PEA réel
 
 Pour partir du même point que le vrai portefeuille, même marché fermé : à la création d'un portefeuille, choisir **« Mon PEA réel »** (ou, pour un portefeuille existant, Réglages → **Saisir mes positions réelles**), puis renseigner :

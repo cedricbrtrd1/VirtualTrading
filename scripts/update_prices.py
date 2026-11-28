@@ -40,6 +40,7 @@ UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
 N_DAYS = 504          # environ 2 ans de séances
 LONG_YEARS = 6        # historique long pour la simulation du robot (actions et indices)
 LONG_EVERY = 6        # jours entre deux régénérations de long.json
+INTRA_DAYS = 130      # séances de barres de 15 minutes gardées dans intraday.json (Yahoo n'en fournit que 60)
 N_OHLC = 40           # séances avec ouverture / plus haut / plus bas (exécution des ordres en attente)
 MAX_FAIL = 0.25       # au-delà de 25 % de valeurs en échec, l'ancien historique est conservé
 MAX_LEAD = 240        # séances manquantes en début d'historique tolérées (valeur cotée depuis moins de 2 ans)
@@ -135,14 +136,14 @@ class Yahoo:
             except Exception as e:
                 log(f'Crumb {host} : {e}')
 
-    def chart(self, sym, rng):
+    def chart(self, sym, rng, interval='1d'):
         if self.fails >= 4:
             raise RuntimeError('Yahoo refuse les requêtes depuis ce serveur')
         if rng.endswith('y') and int(rng[:-1]) > 5:  # période sur mesure (Yahoo ne propose que 5y puis 10y)
             now = int(time.time())
-            params = {'period1': now - int(int(rng[:-1]) * 365.25 * 86400), 'period2': now, 'interval': '1d', 'includePrePost': 'false'}
+            params = {'period1': now - int(int(rng[:-1]) * 365.25 * 86400), 'period2': now, 'interval': interval, 'includePrePost': 'false'}
         else:
-            params = {'range': rng, 'interval': '1d', 'includePrePost': 'false'}
+            params = {'range': rng, 'interval': interval, 'includePrePost': 'false'}
         if self.crumb:
             params['crumb'] = self.crumb
         err = None
@@ -254,9 +255,16 @@ def previous_series(old, sym, dates, odates):
 def long_due():
     try:
         with open(os.path.join(DATA, 'long.json'), encoding='utf-8') as f:
-            as_of = json.load(f).get('asOf', '')
-        age = (datetime.date.today() - datetime.date.fromisoformat(as_of)).days
-        return age >= LONG_EVERY
+            old = json.load(f)
+        age = (datetime.date.today() - datetime.date.fromisoformat(old.get('asOf', ''))).days
+        if age >= LONG_EVERY:
+            return True
+        # valeurs ajoutées pour les robots (ETF à levier, indices sous-jacents) : régénération sans attendre
+        missing = [m['s'] for m in UNIVERSE['stocks'] if m.get('lev') and m['s'] not in (old.get('s') or {})]
+        missing += [e['s'] for e in UNIVERSE.get('extra', []) if e['s'] not in (old.get('ix') or {})]
+        if missing:
+            log(f'Historique long à compléter : {", ".join(missing)}')
+        return bool(missing)
     except Exception:
         return True
 
@@ -332,7 +340,7 @@ def daily(yf):
                 stocks.append({**meta, 'u': unit, 'c': [round(x, dec) for x in closes], 'stale': as_of})
                 ohlc[sym] = orows
                 reused.append(sym)
-                if do_long and old_long and sym in (old_long.get('s') or {}) and meta.get('g') != 'etf':
+                if do_long and old_long and sym in (old_long.get('s') or {}) and (meta.get('g') != 'etf' or meta.get('lev')):
                     m = dict(zip(old_long['dates'], old_long['s'][sym]))
                     prev_v, ls = None, []
                     for d in ldates:
@@ -344,7 +352,7 @@ def daily(yf):
         dec = 3 if unit < 0.01 else 2
         stocks.append({**meta, 'u': unit, 'c': [round(x, dec) for x in closes]})
         ohlc[sym] = [[round(v, dec) for v in bars[d]] if d in bars else None for d in odates]
-        if do_long and meta.get('g') != 'etf':
+        if do_long and (meta.get('g') != 'etf' or meta.get('lev')):
             lser[sym] = [None if v is None else round(v, dec) for v in long_series(bars, ldates)]
     if len(failed) > MAX_FAIL * len(UNIVERSE['stocks']):
         log(f'::warning::Historique non mis à jour : {len(failed)} valeurs en échec ({failed[:4]}), fichier conservé')
@@ -376,17 +384,91 @@ def daily(yf):
             log(f'::warning::{i2["n"]} indisponible : {e}')
     write_json('history.json', data)
     log(f'Historique : {len(dates)} séances, {dates[0]} -> {dates[-1]}, {len(stocks)} valeurs')
-    if do_long and len(ldates) > 1000 and len(lser) >= 0.75 * sum(m.get('g') != 'etf' for m in UNIVERSE['stocks']):
+    if do_long and len(ldates) > 1000 and len(lser) >= 0.75 * sum(m.get('g') != 'etf' or bool(m.get('lev')) for m in UNIVERSE['stocks']):
         long = {'v': 1, 'asOf': ldates[-1], 'dates': ldates,
                 'index': {'s': UNIVERSE['index']['s'], 'c': [round(idx_bars[d][3], 2) for d in ldates]},
                 's': lser}
         if l2 and any(v is not None for v in l2):
             first = next(v for v in l2 if v is not None)
             long['index2'] = {'s': i2['s'], 'c': [round(first if v is None else v, 2) for v in l2]}
+        ix = {}
+        for e in UNIVERSE.get('extra', []):  # indices sous-jacents des ETF à levier (signaux du robot 2)
+            try:
+                lx = long_series(daily_bars(yf.chart(e['s'], rng)), ldates)
+                first = next((v for v in lx if v is not None), None)
+                if first is not None:
+                    ix[e['s']] = [round(first if v is None else v, 2) for v in lx]
+            except RuntimeError as err:
+                log(f'::warning::{e["n"]} indisponible : {err}')
+        if ix:
+            long['ix'] = ix
         write_json('long.json', long)
         log(f'Historique long : {len(ldates)} séances, {ldates[0]} -> {ldates[-1]}, {len(lser)} actions')
     elif do_long:
         log(f'::warning::Historique long non régénéré ({len(ldates)} séances, {len(lser)} actions)')
+
+
+# ---------- barres de 15 minutes (robot intraday) ----------
+def intraday(yf, rng):
+    """Fusionne les barres de 15 minutes de Yahoo dans site/data/intraday.json (heure de Paris)."""
+    syms = UNIVERSE.get('intraday') or []
+    if not syms:
+        return
+    path = os.path.join(DATA, 'intraday.json')
+    try:
+        with open(path, encoding='utf-8') as f:
+            old = json.load(f)
+        days = old.get('days') or {}
+    except Exception:
+        days = {}
+    fresh = {}
+    for sym in syms:
+        time.sleep(0.3)
+        try:
+            res = yf.chart(sym, rng, '15m')
+        except RuntimeError as e:
+            log(f'::warning::Barres 15 min {sym} : {e}')
+            continue
+        ts = res.get('timestamp') or []
+        q = ((res.get('indicators') or {}).get('quote') or [{}])[0]
+        col = lambda k: q.get(k) or [None] * len(ts)
+        o, h, l, c = col('open'), col('high'), col('low'), col('close')
+        dec = 2 if sym.startswith('^') else 4
+        for i, t in enumerate(ts):
+            if c[i] is None:
+                continue
+            dt = datetime.datetime.fromtimestamp(t, PARIS)
+            m = dt.hour * 60 + dt.minute
+            if m < 9 * 60 or m > 17 * 60 + 30:
+                continue
+            bar = [round(v if v is not None else c[i], dec) for v in (o[i], h[i], l[i], c[i])]
+            fresh.setdefault(dt.date().isoformat(), {}).setdefault(sym, {})[m] = bar
+    if not fresh:
+        return
+    for d, per in fresh.items():
+        prev = days.get(d) or {}
+        merged = {}
+        for sym in syms:  # une valeur absente du nouveau relevé garde ses anciennes barres
+            arr = prev.get(sym) or []
+            kept = {m: arr[i] for i, m in enumerate(prev.get('m') or []) if i < len(arr) and arr[i] is not None}
+            merged[sym] = {**kept, **(per.get(sym) or {})}
+        mins = sorted({m for bars in merged.values() for m in bars})
+        day = {'m': mins}
+        for sym in syms:
+            day[sym] = [merged[sym].get(m) for m in mins]
+        days[d] = day
+    keep = sorted(days)[-INTRA_DAYS:]
+    data = {'v': 1, 't': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'step': 15, 'syms': syms,
+            'days': {d: days[d] for d in keep}}
+    write_json('intraday.json', data)
+    log(f'Barres 15 min : {len(keep)} séances ({keep[0]} -> {keep[-1]}), {len(fresh)} mise(s) à jour')
+
+
+def safe_intraday(yf, rng):
+    try:
+        intraday(yf, rng)
+    except Exception as e:  # les barres de 15 minutes ne doivent jamais bloquer la publication des cours
+        log(f'::warning::Barres 15 min non mises à jour : {e}')
 
 
 # ---------- cours de la séance ----------
@@ -503,5 +585,7 @@ if __name__ == '__main__':
     client = Yahoo()
     if mode == 'daily':
         daily(client)
+        safe_intraday(client, '60d')
     else:
         live(client, force)
+        safe_intraday(client, '1d')
