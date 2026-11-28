@@ -870,7 +870,7 @@ function botNext(b) { const K = BOT_KINDS[b.kind]; let d = marketState().session
 function botLastFinal() { const M = S.mkt; return M.asOf.final ? M.dates[M.dates.length - 1] : M.dates[M.dates.length - 2]; }
 
 /* ============================== persistance (sur l'appareil) + copies automatiques + sauvegardes ============================== */
-const APP_VERSION = '3.0 du 28/11/2026 21:36';
+const APP_VERSION = '3.0 du 28/11/2026 22:34';
 const LS = {
   ok: true,
   get(k) { try { return JSON.parse(localStorage.getItem('peasim.v1.' + k)); } catch (e) { return null; } },
@@ -1458,7 +1458,7 @@ SHEETS.pfs = () => {
   return sheetShell('Mes portefeuilles', `${L.length > 1 ? `<div class="kv" style="margin:0 0 10px"><span>Total des ${L.length} portefeuilles</span><span>${esc(eur(totAll))}</span></div>` : ''}<div class="card" style="padding-top:4px;padding-bottom:4px">${rows || '<p class="empty">Aucun portefeuille.</p>'}</div><button class="btn line full" style="margin:0 0 14px" data-act="robot">Lancer un robot de trading</button>${backupCard()}`, `<button class="btn pri full" data-act="pfEdit" data-new="1">${ico.plus} Nouveau portefeuille</button>`);
 };
 SHEETS.pfEdit = ({id, first}) => {
-  const pf = id ? S.pfs[id] : null; const f = S.ui.pe || (S.ui.pe = pf ? {name: pf.name, color: pf.color, tier: pf.tier, promo: !!(pf.promo && pf.promo.on), until: (pf.promo && pf.promo.until) || PROMO_UNTIL, openDate: pf.openDate, over5: !!pf.over5}
+  const pf = id ? S.pfs[id] : null; const rd = repDep(pf); const f = S.ui.pe || (S.ui.pe = pf ? {name: pf.name, color: pf.color, tier: pf.tier, promo: !!(pf.promo && pf.promo.on), until: (pf.promo && pf.promo.until) || PROMO_UNTIL, openDate: pf.openDate, over5: !!pf.over5, vers: rd ? String(rd.amt).replace('.', ',') : ''}
     : {name: Object.keys(S.pfs).length ? 'PEA ' + (Object.keys(S.pfs).length + 1) : 'PEA principal', color: COLORS[Object.keys(S.pfs).length % COLORS.length], deposit: '10000', tier: 'classic', promo: false, until: PROMO_UNTIL, openDate: nowParis().d, start: S.ui.peStart || 'cash', over5: false});
   const body = `${first ? `<p class="muted" style="margin:0 0 14px">Bienvenue. Ce simulateur reproduit un PEA chez Saxo : courtage, plafond de 0,5 % et TTF sont appliqués à chaque ordre fictif. Commencez par créer votre portefeuille.</p>` : ''}
     <div class="fld"><label for="pe-name">Nom</label><div class="inp"><input id="pe-name" data-pe="name" value="${esc(f.name)}" maxlength="40"></div></div>
@@ -1470,11 +1470,21 @@ SHEETS.pfEdit = ({id, first}) => {
     ${f.promo ? `<div class="fld"><label for="pe-until">Offre valable jusqu'au</label><div class="inp"><input type="date" id="pe-until" data-pe="until" value="${esc(f.until)}"></div><p class="help">31/12/2026 pour une ouverture avant le 30/09/2026, 31/12/2027 au-delà. La TTF reste due.</p></div>` : ''}
     <label class="tgl"><span>PEA ouvert depuis plus de 5 ans<small>Après 5 ans, les retraits sont possibles sans clôturer le plan.</small></span><input type="checkbox" class="sw" data-pe="over5" ${f.over5 ? 'checked' : ''}></label>
     ${f.over5 ? '' : `<div class="fld"><label for="pe-open">Date d'ouverture du PEA</label><div class="inp"><input type="date" id="pe-open" data-pe="openDate" value="${esc(f.openDate)}" max="${esc(nowParis().d)}"></div><p class="help">Sert au calcul de l'ancienneté.</p></div>`}
+    ${rd ? `<div class="fld"><label for="pe-vers">Montant total versé sur le PEA (reprise)</label><div class="inp"><input id="pe-vers" data-pe="vers" inputmode="decimal" value="${esc(f.vers)}"><span class="u">€</span></div><p class="help">Ce que vous aviez réellement versé depuis l'ouverture au moment de la reprise. Le modifier ne touche ni aux positions ni aux espèces : seule la performance de départ change.</p></div>` : ''}
     ${pf && pf.bot ? `<div class="card" style="margin-top:6px"><h2>Robot ${esc((BOT_KINDS[pf.bot.kind] || {}).n || '')}</h2><p class="muted" style="font-size:15px">${pf.bot.on ? 'Le robot gère ce portefeuille.' : 'Robot en pause.'} Arrêter le robot garde les positions : le portefeuille redevient manuel.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn line" data-act="botToggle" data-id="${esc(pf.id)}">${pf.bot.on ? 'Mettre en pause' : 'Reprendre'}</button><button class="btn danger" data-act="botStop" data-id="${esc(pf.id)}">Arrêter le robot</button></div></div>` : ''}
     ${pf && !pf.bot ? `<div class="card" style="margin-top:6px"><h2>Reprendre mon PEA réel</h2><p class="muted" style="font-size:15px">Saisissez vos lignes réelles au prix de revient, vos espèces et le montant versé, sans frais.</p><button class="btn line full" data-act="repOpen" data-id="${esc(pf.id)}">Saisir mes positions réelles</button></div>` : ''}
     ${pf ? `<div class="card" style="margin-top:6px"><h2>Zone sensible</h2><p class="muted" style="font-size:15px">Réinitialiser efface ordres et opérations et remet les versements à zéro.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn line" data-act="dupPf" data-id="${esc(pf.id)}">Dupliquer</button><button class="btn danger" data-act="askReset" data-id="${esc(pf.id)}">Réinitialiser</button><button class="btn danger" data-act="askDel" data-id="${esc(pf.id)}">Supprimer</button></div></div>` : ''}`;
   return sheetShell(pf ? 'Réglages du portefeuille' : 'Nouveau portefeuille', body, `<button class="btn pri full" data-act="savePf" data-id="${esc(id || '')}">${pf ? 'Enregistrer' : f.start === 'rep' ? 'Continuer : saisir mes positions' : 'Créer le portefeuille'}</button>`);
 };
+const repDep = pf => (pf && pf.tx.find(t => t.type === 'dep' && t.note === 'reprise')) || null;
+function setRepVers(pf, V) { /* corrige le montant versé de la reprise sans toucher aux positions ni aux espèces */
+  const d = repDep(pf); if (!d) return 0; const delta = r2(V - d.amt); if (Math.abs(delta) < 0.005) return 0;
+  d.amt = r2(V);
+  let a = pf.tx.find(t => t.type === 'adj' && t.note === 'reprise');
+  if (!a) { const last = pf.tx.filter(t => t.rep || t.note === 'reprise').reduce((m, t) => t.ts > m ? t.ts : m, d.ts); a = {id: mkId('tx_'), ts: new Date(Date.parse(last) + 1).toISOString(), d: d.d, type: 'adj', amt: 0, note: 'reprise'}; pf.tx.push(a); }
+  a.amt = r2(a.amt - delta); if (Math.abs(a.amt) < 0.005) pf.tx = pf.tx.filter(t => t !== a);
+  return delta;
+}
 function newRep() { S.ui.rp = {cash: '', vers: '', lines: [{sym: '', qty: '', pru: ''}], reset: false}; }
 function repCalc() {
   const r = S.ui.rp; const errs = []; const map = new Map();
@@ -1687,7 +1697,10 @@ const ACT = {
   pe: el => { S.ui.pe[el.dataset.f] = el.dataset.v; refreshSheet(); },
   savePf: el => {
     const f = S.ui.pe; const id = el.dataset.id; const name = String(f.name || '').trim().slice(0, 40) || 'PEA';
-    if (id && S.pfs[id]) { const pf = S.pfs[id]; Object.assign(pf, {name, color: f.color, tier: f.tier, promo: {on: !!f.promo, until: f.until || PROMO_UNTIL}, openDate: f.openDate || pf.openDate, over5: !!f.over5}); savePf(pf); toast('Portefeuille enregistré'); }
+    if (id && S.pfs[id]) { const pf = S.pfs[id]; const rd = repDep(pf);
+      if (rd && String(f.vers ?? '').trim() !== '') { const V = num(f.vers); if (!(V >= 0)) { toast('Montant versé invalide'); return; }
+        if (Math.abs(V - rd.amt) >= 0.005) { if (compute(pf).dep - rd.amt + V > CEILING + 0.001) { toast('Les versements d\u2019un PEA sont plafonnés à 150 000 €'); return; } snapshot('avant correction du montant versé'); setRepVers(pf, V); } }
+      Object.assign(pf, {name, color: f.color, tier: f.tier, promo: {on: !!f.promo, until: f.until || PROMO_UNTIL}, openDate: f.openDate || pf.openDate, over5: !!f.over5}); savePf(pf); toast('Portefeuille enregistré'); }
     else { const isRep = f.start === 'rep'; const dep = isRep ? 0 : num(f.deposit); if (!(dep >= 0) || dep > CEILING) { toast('Versement initial entre 0 et 150 000 €'); return; } const pf = newPf({name, color: f.color, deposit: dep, tier: f.tier, promo: f.promo, until: f.until, openDate: f.openDate}); pf.over5 = !!f.over5; S.pfs[pf.id] = pf; S.settings.cur = pf.id; savePf(pf); saveSettings();
       if (isRep) { S.ui.pe = null; S.stack = []; go('pf'); newRep(); openSheet('reprise'); return; } toast('Portefeuille créé'); }
     S.ui.pe = null; closeSheet(true); go('pf');
