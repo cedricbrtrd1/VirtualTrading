@@ -42,6 +42,7 @@ LONG_YEARS = 6        # historique long pour la simulation du robot (actions et 
 LONG_EVERY = 6        # jours entre deux régénérations de long.json
 N_OHLC = 40           # séances avec ouverture / plus haut / plus bas (exécution des ordres en attente)
 MAX_FAIL = 0.25       # au-delà de 25 % de valeurs en échec, l'ancien historique est conservé
+MAX_LEAD = 240        # séances manquantes en début d'historique tolérées (valeur cotée depuis moins de 2 ans)
 MIN_LIVE = 0.85       # relevé publié si au moins 85 % des valeurs ont un cours
 QUOTE_FIELDS = ('symbol,regularMarketPrice,regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,'
                 'regularMarketPreviousClose,regularMarketTime')
@@ -242,7 +243,7 @@ def previous_series(old, sym, dates, odates):
         prev = m.get(d, prev)
         closes.append(prev)
     first = next((x for x in closes if x is not None), None)
-    if first is None or sum(x is None for x in closes) > 30:
+    if first is None or sum(x is None for x in closes) > MAX_LEAD:
         return None
     closes = [first if x is None else x for x in closes]
     o = old.get('ohlc') or {}
@@ -284,8 +285,8 @@ def series(bars, dates):
             prev = bars[d][3]
         closes.append(prev)
     first = next((x for x in closes if x is not None), None)
-    if first is None or sum(x is None for x in closes) > 30:
-        return None
+    if first is None or sum(x is None for x in closes) > MAX_LEAD:
+        return None  # cotée trop récemment pour l'analyse (moins d'un an de cours)
     return [first if x is None else x for x in closes]
 
 

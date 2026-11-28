@@ -822,7 +822,7 @@ async function botData() {
   catch (e) { S.botData = {dates: S.mkt.dates, C: S.mkt.closes, idx: S.mkt.idx, idx2: S.mkt.idx2 || null, long: false}; }
   return S.botData;
 }
-function botOpt() { return S.ui.bot || (S.ui.bot = {kind: 'mom', uni: 'all', n: 6, cap: '10000', promo: false}); }
+function botOpt() { return S.ui.bot || (S.ui.bot = {kind: 'mom', uni: 'all', n: 8, cap: '10000', promo: false}); }
 const botCap = o => num(o.cap) >= 1000 ? Math.min(num(o.cap), CEILING) : 10000;
 const botKey = (k, o) => [k, o.uni, o.n, botCap(o), o.promo ? 1 : 0, S.settings.method.look, S.settings.method.maS, S.settings.method.maL].join('|');
 let botBusy = false;
@@ -870,7 +870,7 @@ function botNext(b) { const K = BOT_KINDS[b.kind]; let d = marketState().session
 function botLastFinal() { const M = S.mkt; return M.asOf.final ? M.dates[M.dates.length - 1] : M.dates[M.dates.length - 2]; }
 
 /* ============================== persistance (sur l'appareil) + copies automatiques + sauvegardes ============================== */
-const APP_VERSION = '3.0 du 28/11/2026 21:27';
+const APP_VERSION = '3.0 du 28/11/2026 21:36';
 const LS = {
   ok: true,
   get(k) { try { return JSON.parse(localStorage.getItem('peasim.v1.' + k)); } catch (e) { return null; } },
@@ -1531,7 +1531,7 @@ SHEETS.robot = ({view} = {}) => {
   const o = botOpt(); const K = BOT_KINDS[o.kind]; const cap = botCap(o); const D = S.botData;
   const res = S.botRes && S.botRes[botKey(o.kind, o)]; const bm = S.botRes && S.botRes['bench|' + o.uni + '|' + cap];
   if (!res || !bm) setTimeout(botCompute, 40);
-  const opts = Object.entries(BOT_KINDS).map(([k, b]) => `<button class="botopt" data-act="botK" data-k="${k}" aria-pressed="${o.kind === k}"><span class="rad"></span><span><b>${esc(b.n)}${b.rec ? '<span class="tag">recommandée</span>' : ''}</b><small>${esc(b.s)}</small></span></button>`).join('');
+  const opts = Object.entries(BOT_KINDS).map(([k, b]) => `<button class="botopt" data-act="botK" data-k="${k}" aria-pressed="${o.kind === k}"><span class="rad"></span><span><b>${esc(b.n)}${b.rec ? '<span class="tag">la plus étudiée</span>' : ''}</b><small>${esc(b.s)}</small></span></button>`).join('');
   let sim = `<div class="card"><h2>Simulation</h2><p class="muted">Calcul sur les années passées…</p></div>`;
   if (res && res.st && bm) {
     const st = res.st, bi = botStats(bm.ix, res.dts), be = botStats(bm.ew, res.dts);

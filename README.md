@@ -22,14 +22,14 @@ Application web installable sur iPhone pour s'entraîner à passer des ordres fi
 
 Un portefeuille peut être confié à un robot : **Signaux → Robot de trading**, ou **Mes portefeuilles → Lancer un robot de trading**.
 
-- Grandes valeurs uniquement (CAC 40, ou CAC 40 + Europe), sans levier, 4, 6 ou 8 lignes à parts égales.
+- Grandes valeurs uniquement (CAC 40, ou CAC 40 + Europe), sans levier, 4, 6 ou 8 lignes à parts égales (8 par défaut).
 - Décision à la clôture du dernier jour de bourse de la semaine (du mois pour la stratégie défensive) ; ordres au marché exécutés à l'ouverture suivante, avec le courtage et les taxes de Saxo. Le robot travaille même app fermée : ses décisions sont rejouées à l'ouverture suivante de l'app, avec les cours de chaque séance.
 - Avant de le lancer, une simulation sur les cinq dernières années (`data/long.json`, six ans de clôtures régénérés chaque semaine) compare les quatre stratégies au CAC 40 ou à l'Euro Stoxx 50 et à l'univers équipondéré.
 - Pause à tout moment (les ordres en attente du robot sont annulés et le portefeuille redevient manuel), reprise ou arrêt dans les réglages du portefeuille.
 
 | Stratégie | Achat | Vente | Rythme |
 |---|---|---|---|
-| Momentum (recommandée) | parmi les N premières selon la hausse sur 12 mois hors dernier mois, divisée par la volatilité ; cours au-dessus de la MM200 ; aucun achat si l'indice est sous sa MM200 | sortie des 2N premières, ou cours sous 98 % de la MM200 | hebdomadaire |
+| Momentum (la plus étudiée) | parmi les N premières selon la hausse sur 12 mois hors dernier mois, divisée par la volatilité ; cours au-dessus de la MM200 ; aucun achat si l'indice est sous sa MM200 | sortie des 2N premières, ou cours sous 98 % de la MM200 | hebdomadaire |
 | Tendance | MM50 au-dessus de la MM200, cours au-dessus de la MM200, hausse sur 6 mois ; les plus fortes d'abord | cours sous 98 % de la MM200, ou MM50 repassée sous la MM200 | hebdomadaire |
 | Défensive | parmi les N moins volatiles sur un an, cours au-dessus de la MM200 | hors des 2N moins volatiles, ou cours sous 97 % de la MM200 | mensuel |
 | Score du simulateur | score de l'onglet Signaux ≥ +25, pente positive, cours au-dessus de la MM200 | score ≤ −25, ou cours sous 98 % de la MM200 | hebdomadaire |
