@@ -3,7 +3,15 @@ name: Cours et publication
 on:
   push:
     branches: [main]
+  # Déclenchement manuel (bouton « Run workflow ») ou par un service extérieur, cron-job.org par exemple (voir le README).
+  # auto : cours de la séance, plus l'historique de clôture une fois la séance terminée ; complet : historique et cours.
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'auto ou complet'
+        type: choice
+        options: [auto, complet]
+        default: auto
   schedule:
     # Pendant la séance (heures UTC) : un relevé toutes les 15 minutes, le script ignore les heures hors séance.
     - cron: '7,22,37,52 7-16 * * 1-5'
@@ -27,6 +35,8 @@ jobs:
       publier: ${{ steps.live.outputs.publier }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
@@ -35,8 +45,17 @@ jobs:
       - name: Client HTTP (empreinte de navigateur)
         run: python -m pip install --quiet --disable-pip-version-check curl_cffi
 
+      - name: Relevé complet ou cours de la séance seulement
+        id: phase
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event.schedule }}" = "43 17 * * 1-5" ] || [ "${{ inputs.mode }}" = "complet" ]; then
+            echo "complet=oui" >> "$GITHUB_OUTPUT"
+          else
+            python scripts/update_prices.py phase
+          fi
+
       - name: Historique de clôture
-        if: github.event_name != 'schedule' || github.event.schedule == '43 17 * * 1-5'
+        if: steps.phase.outputs.complet == 'oui'
         run: python scripts/update_prices.py daily
 
       - name: Cours de la séance
@@ -44,7 +63,7 @@ jobs:
         run: python scripts/update_prices.py live ${{ (github.event_name != 'schedule' || github.event.schedule == '43 17 * * 1-5') && '--force' || '' }}
 
       - name: Enregistrer l'historique dans le dépôt
-        if: github.event_name != 'schedule' || github.event.schedule == '43 17 * * 1-5'
+        if: steps.phase.outputs.complet == 'oui'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -55,7 +74,7 @@ jobs:
             echo "Historique inchangé"
           else
             git commit -m "Historique des cours au $(TZ=Europe/Paris date +%Y-%m-%d)"
-            git pull --rebase --autostash
+            git pull --rebase -X theirs --autostash
             git push
           fi
 

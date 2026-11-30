@@ -567,6 +567,21 @@ def live(yf, force):
     output('publier', 'oui')
 
 
+def phase():
+    """Relevé complet dû ? Une fois par jour de bourse, 15 minutes après la clôture, tant que l'historique n'a pas la séance du jour
+    (sert aux déclenchements extérieurs, qui arrivent toutes les 15 minutes sans dire s'il faut aussi l'historique)."""
+    now = datetime.datetime.now(PARIS)
+    today = now.date()
+    try:
+        with open(os.path.join(DATA, 'history.json'), encoding='utf-8') as f:
+            as_of = json.load(f).get('asOf', '')
+    except Exception:
+        as_of = ''
+    due = is_trading_day(today) and now.hour * 60 + now.minute >= close_minute(today) + 15 and as_of < today.isoformat()
+    log(f'Historique au {as_of or "?"} : relevé complet {"à faire" if due else "inutile"}')
+    output('complet', 'oui' if due else 'non')
+
+
 def in_window():
     now = datetime.datetime.now(PARIS)
     m = now.hour * 60 + now.minute
@@ -576,8 +591,11 @@ def in_window():
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
     force = '--force' in sys.argv
-    if mode not in ('daily', 'live'):
-        sys.exit('usage : update_prices.py daily | live [--force]')
+    if mode not in ('daily', 'live', 'phase'):
+        sys.exit('usage : update_prices.py daily | live [--force] | phase')
+    if mode == 'phase':
+        phase()
+        sys.exit(0)
     if mode == 'live' and not force and not in_window():
         log('Hors séance : rien à publier')
         output('publier', 'non')

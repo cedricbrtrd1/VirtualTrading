@@ -138,7 +138,7 @@ function events(T, pf) {
     const ld = pf.bot.lastDecision; // le plan du matin annonce déjà « pas de position » pour la stratégie de fin de séance
     if (ld && !ld.trade && ld.d && !/pas de position/.test(ld.why || '')) out.push({key: `n:${ld.d}`, d: ld.d, group: `Séance du ${T.dS(ld.d)}`, text: `pas de position : ${ld.why}`});
     const td = pf.bot.today;
-    if (td && td.d && td.plan) {
+    if (td && td.d && td.plan && td.why) { // « en attente des cours de 9 h 30 » n'est pas une décision
       const text = pf.bot.kind === 'idorb'
         ? (td.side ? `${td.why} : achat de ${st(td.side).t} à la barre suivante, revente ${/stop/.test(td.why) ? 'au stop' : 'au plus tard à la clôture'}` : td.plan)
         : (td.why && td.why !== td.plan ? `${td.why} : ${td.plan}` : td.plan);
@@ -184,7 +184,7 @@ async function main() {
         const td = pf.bot.today;
         const lines = ['Notifications activées : vous recevrez ici les ordres et les exécutions de ce robot.'];
         if (open.length) lines.push(`Ordres pour l'ouverture du ${T.dS(open[0].session)} : ${open.map(o => `${o.side === 'buy' ? 'achat' : 'vente'} de ${o.qty} ${st(o.sym).n}`).join(' · ')}`);
-        if (td && td.plan) lines.push(`Aujourd'hui : ${td.plan}`);
+        if (td && td.plan && td.why) lines.push(`Aujourd'hui : ${td.plan}`);
         if (await send(c.topic, pf.name, lines.join('\n'))) { sent++; next[id] = {activatedAt: c.activatedAt, keys: evs.map(e => e.key)}; }
         else if (prev) next[id] = prev; // bienvenue retentée au prochain relevé
         continue;

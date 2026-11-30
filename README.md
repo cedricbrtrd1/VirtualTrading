@@ -114,6 +114,17 @@ Achat fort ≥ +60, achat ≥ +25, alléger ≤ −25, vente ≤ −60. Ce sont 
 - `.github/workflows/cours.yml` : un relevé toutes les 15 minutes pendant la séance (du lundi au vendredi), l'historique de clôture chaque soir, puis la publication du site sur GitHub Pages.
 - `scripts/update_prices.py` : le relevé (et, chaque semaine, `data/long.json` pour la simulation du robot). En séance, une seule requête groupée pour toutes les valeurs ; une valeur momentanément indisponible garde ses anciennes données au lieu de bloquer la mise à jour.
 - `scripts/universe.json` : la liste des valeurs suivies et leurs caractéristiques.
+- L'app relit le dernier relevé publié toutes les 3 minutes quand elle est ouverte, à chaque retour dans l'app et avec le bouton ↻ de l'onglet Marché.
+
+### Relevés fiables avec cron-job.org
+
+GitHub ne garantit pas l'heure des tâches programmées : elles peuvent être retardées de plusieurs heures, voire sautées, surtout pour un dépôt récent. Pour des relevés réguliers, un service gratuit comme [cron-job.org](https://cron-job.org) peut lancer l'action toutes les 15 minutes :
+
+1. Sur GitHub : photo de profil → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**. Accès limité au seul dépôt `VirtualTrading`, permission **Actions : Read and write**, rien d'autre. Copier la clé (elle commence par `github_pat_` et ne s'affiche qu'une fois).
+2. Sur cron-job.org : **Create cronjob**, adresse `https://api.github.com/repos/cedricbrtrd1/VirtualTrading/actions/workflows/cours.yml/dispatches`, toutes les 15 minutes de 9 h à 18 h 59, du lundi au vendredi, fuseau Europe/Paris. Dans les options avancées : méthode **POST**, en-têtes `Authorization: Bearer <la clé>` et `Accept: application/vnd.github+json`, corps `{"ref":"main"}`.
+3. Le premier test doit répondre **204** ; l'action apparaît alors dans l'onglet Actions du dépôt.
+
+En séance, ces déclenchements ne relèvent que les cours (une minute environ) ; le premier après 17 h 45 ajoute l'historique de clôture du jour. La clé ne permet que de lancer et de lire les actions de ce dépôt : en cas de doute, la supprimer sur GitHub suffit à tout couper.
 
 ### Ajouter une valeur
 
