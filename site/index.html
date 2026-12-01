@@ -725,6 +725,8 @@ function processAll() { for (const pf of Object.values(S.pfs)) { let ch = false;
 const BOT_KINDS = {
   mom: {n: 'Momentum', s: 'Les plus fortes hausses sur 12 mois, en tendance', freq: 'w', rec: true,
     d: 'Classe les grandes valeurs selon leur hausse sur 12 mois (sans le dernier mois), rapportée à leur volatilité, et garde les meilleures. Achat seulement au-dessus de la MM200 et parmi les premières du classement ; revente quand la valeur sort largement du classement ou passe nettement sous sa MM200. Aucun nouvel achat quand l’indice est sous sa MM200.'},
+  decote: {n: 'Décote moindres carrés', s: 'Sous leur droite de tendance, en tendance haussière', freq: 'w',
+    d: 'Trace pour chaque valeur la droite des moindres carrés de ses cours sur la période de l’onglet Signaux (1 an par défaut). Achète celles qui sont au moins un écart-type sous leur droite alors que la tendance est haussière et régulière (pente positive, R² d’au moins 0,3), les plus décotées d’abord. Revend quand le cours revient sur sa droite (décote résorbée), ou si la tendance casse : plus de 3 écarts-types sous la droite, ou pente devenue négative.'},
   trend: {n: 'Tendance', s: 'MM50 au-dessus de la MM200', freq: 'w',
     d: 'Achète les valeurs dont la MM50 est au-dessus de la MM200 et le cours au-dessus de la MM200, les plus fortes sur 6 mois d’abord. Revend quand le cours passe nettement sous la MM200 ou que la MM50 repasse dessous.'},
   lowvol: {n: 'Défensive', s: 'Les moins volatiles, en tendance', freq: 'm',
@@ -738,6 +740,16 @@ const bVol = (c, i, L) => { if (i < L || !(c[i - L] > 0)) return NaN; let a = 0,
 const bRet = (c, i, a, b = 0) => (i - a >= 0 && c[i - a] > 0 && c[i - b] > 0) ? c[i - b] / c[i - a] - 1 : NaN;
 const bWeek = d => addDays(d, -((dow(d) + 6) % 7));
 const botDecides = (d, next, freq) => freq === 'd' ? true : freq === 'm' ? d.slice(0, 7) !== next.slice(0, 7) : bWeek(d) !== bWeek(next);
+function bReg(c, i, L) { /* droite des moindres carrés (log des cours) sur L séances : écart en écarts-types, écart en %, pente annuelle, R² */
+  if (i + 1 < L || !(c[i - L + 1] > 0)) return null;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0; const s0 = i - L + 1;
+  for (let k = 0; k < L; k++) { const y = Math.log(c[s0 + k]); sx += k; sy += y; sxx += k * k; sxy += k * y; }
+  const b = (L * sxy - sx * sy) / (L * sxx - sx * sx), a = (sy - b * sx) / L, my = sy / L; let sse = 0, sst = 0;
+  for (let k = 0; k < L; k++) { const y = Math.log(c[s0 + k]); const e = y - (a + b * k); sse += e * e; sst += (y - my) ** 2; }
+  const sd = Math.sqrt(sse / Math.max(1, L - 2)); const e = Math.log(c[i]) - (a + b * (L - 1));
+  return {z: sd > 0 ? e / sd : 0, dev: Math.exp(e) - 1, g: Math.exp(b * 252) - 1, r2: sst > 0 ? 1 - sse / sst : 0};
+}
+const DECOTE = {buy: -1, back: 0, stop: -3, r2: 0.3};
 function bScore(c, i) { /* score de l'onglet Signaux à la date i */
   const P = S.settings.method; const L = P.look; if (i + 1 < Math.max(L, P.maL + 21) || !(c[i - L + 1] > 0)) return null;
   let sx = 0, sy = 0, sxx = 0, sxy = 0; const s0 = i - L + 1;
@@ -759,6 +771,18 @@ const BOT_STRATS = {
     const on = !(idx && idx[i] > 0 && idx[i] < bSma(idx, i, 200)); const room = n - (held.size - sells.length); const buys = [];
     if (on) sc.filter(e => e.up && e.k > 0).forEach((e, j) => { if (j < n && buys.length < room && !held.has(e.s)) { buys.push(e.s); why[e.s] = `n° ${rk.get(e.s) + 1} du classement, ${pct(e.m, 0)} sur 12 mois`; } });
     return {sells, buys, why, on};
+  },
+  decote({i, C, syms, held, n}) {
+    const L = S.settings.method.look, P = DECOTE; const sc = [], why = {}, sells = [], info = new Map(); const zf = z => dec(z, 1).replace('-', '\u2212') + ' σ';
+    for (const s of syms) { const c = C[s]; if (!c || !(c[i - 260] > 0)) continue; const r = bReg(c, i, L); if (!r) continue; info.set(s, r);
+      if (r.g > 0 && r.r2 >= P.r2 && r.z <= P.buy && r.z >= P.stop) sc.push({s, ...r}); }
+    for (const s of held) { const e = info.get(s); if (!e) { sells.push(s); why[s] = 'données insuffisantes'; }
+      else if (e.z >= P.back) { sells.push(s); why[s] = `décote résorbée : ${pct(e.dev, 1)} par rapport à sa droite`; }
+      else if (e.z < P.stop) { sells.push(s); why[s] = `tendance cassée : ${zf(e.z)} sous sa droite`; }
+      else if (e.g <= 0) { sells.push(s); why[s] = 'pente de la tendance devenue négative'; } }
+    sc.sort((a, b) => a.z - b.z); const room = n - (held.size - sells.length); const buys = [];
+    for (const e of sc) { if (buys.length >= room) break; if (held.has(e.s)) continue; buys.push(e.s); why[e.s] = `${pct(-e.dev, 1).replace('+', '')} sous sa droite des moindres carrés (${zf(e.z)}), tendance ${pct(e.g, 0)} par an`; }
+    return {sells, buys, why, on: true};
   },
   trend({i, C, syms, held, n}) {
     const sc = [], why = {}, sells = [], info = new Map();
@@ -976,7 +1000,7 @@ function botRunIntra(pf) { /* intraday : chaque séance terminée est rejouée b
 function botLastFinal() { const M = S.mkt; return M.asOf.final ? M.dates[M.dates.length - 1] : M.dates[M.dates.length - 2]; }
 
 /* ============================== persistance (sur l'appareil) + copies automatiques + sauvegardes ============================== */
-const APP_VERSION = '3.0 du 28/11/2026 23:15';
+const APP_VERSION = '3.0 du 01/12/2026 09:17';
 const LS = {
   ok: true,
   get(k) { try { return JSON.parse(localStorage.getItem('peasim.v1.' + k)); } catch (e) { return null; } },
@@ -2027,7 +2051,7 @@ setInterval(() => { if (S.hist && !document.hidden) loadLive(false); }, 3 * 60 *
 setInterval(() => { if (S.mkt && !document.hidden) { processAll(); renderTabs(); } }, 5 * 60 * 1000);
 
 /* ============================== démarrage ============================== */
-if (location.hostname === '127.0.0.1') window.__t = {S, buildMarket, processAll, render, compute, valuation, importData, backupText, snapshot, snapList, restoreSnap, costs, marketState, isTradingDay, taxOf, initLocal, botBacktest, botStats, botData, botBench, BOT_STRATS, BOT_KINDS, botRun, botUniverse, intraBacktest, LEV_KINDS, levBench, intraData, botRunIntra, INTRA_STRATS, pcCAC, eur, pxf, pxv, dS, hmTxt, tsTxt, compactPf, robotCfg};
+if (location.hostname === '127.0.0.1') window.__t = {S, buildMarket, processAll, render, compute, valuation, importData, backupText, snapshot, snapList, restoreSnap, costs, marketState, isTradingDay, taxOf, initLocal, botBacktest, botStats, botData, botBench, BOT_STRATS, BOT_KINDS, botRun, botUniverse, intraBacktest, LEV_KINDS, levBench, intraData, botRunIntra, INTRA_STRATS, pcCAC, eur, pxf, pxv, dS, hmTxt, tsTxt, compactPf, robotCfg, DECOTE, bReg};
 (async () => {
   const k = Object.keys(HASH).find(x => HASH[x] === location.hash.slice(1)); if (k) S.view = k;
   render();
