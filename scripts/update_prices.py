@@ -47,6 +47,7 @@ MAX_LEAD = 240        # séances manquantes en début d'historique tolérées (v
 MIN_LIVE = 0.85       # relevé publié si au moins 85 % des valeurs ont un cours
 QUOTE_FIELDS = ('symbol,regularMarketPrice,regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,'
                 'regularMarketPreviousClose,regularMarketTime')
+VAL_FIELDS = 'symbol,trailingPE,forwardPE,priceToBook,dividendYield,trailingAnnualDividendYield,marketCap,currency'
 UNITS = [1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001]
 
 
@@ -167,14 +168,14 @@ class Yahoo:
         self.fails += 1
         raise RuntimeError(f'{sym} : {err}')
 
-    def quotes(self, syms, size=40):
+    def quotes(self, syms, size=40, fields=QUOTE_FIELDS):
         """Derniers cours groupés (v7/finance/quote, crumb obligatoire) : {symbole: résultat}."""
         out = {}
         if not self.crumb:
             return out
         for i in range(0, len(syms), size):
             params = {'symbols': ','.join(syms[i:i + size]), 'formatted': 'false', 'lang': 'fr-FR',
-                      'region': 'FR', 'fields': QUOTE_FIELDS, 'crumb': self.crumb}
+                      'region': 'FR', 'fields': fields, 'crumb': self.crumb}
             for attempt in range(2):
                 host = 'query1' if attempt == 0 else 'query2'
                 try:
@@ -298,6 +299,33 @@ def series(bars, dates):
     return [first if x is None else x for x in closes]
 
 
+def valuations(yf, syms, old, today):
+    """PER (12 mois et attendu), cours / actif net, rendement et capitalisation (Yahoo, v7/quote), une fois par jour.
+    Indicatifs : Yahoo ne donne pas leur historique, ils ne servent donc pas aux simulations."""
+    prev = (old or {}).get('val') or {}
+    num = lambda v, lo, hi: v if isinstance(v, (int, float)) and lo < v < hi else None
+    out = {}
+    try:
+        res = yf.quotes(syms, fields=VAL_FIELDS)
+    except Exception as e:  # la valorisation ne doit jamais bloquer l'historique
+        log(f'::warning::Valorisation indisponible : {e}')
+        res = {}
+    for sym, r in res.items():
+        dy = _raw(r, 'dividendYield')
+        dy = dy / 100 if isinstance(dy, (int, float)) and dy > 0 else _raw(r, 'trailingAnnualDividendYield')
+        pe, fpe, pb, mc = (_raw(r, k) for k in ('trailingPE', 'forwardPE', 'priceToBook', 'marketCap'))
+        rec = [num(pe, 0, 500), num(fpe, 0, 500), num(pb, 0, 100), num(dy, 0, 0.25), round(mc / 1e9, 1) if num(mc, 0, 1e14) else None]
+        rec = [round(v, 4) if isinstance(v, float) and i == 3 else (round(v, 2) if isinstance(v, float) else v) for i, v in enumerate(rec)]
+        if any(v is not None for v in rec[:4]):
+            out[sym] = rec
+    if len(out) < 0.5 * len(syms) and prev.get('q'):
+        log(f'::warning::Valorisation incomplète ({len(out)}/{len(syms)}), données du {prev.get("asOf")} conservées')
+        return prev
+    n = lambda k: sum(1 for v in out.values() if v[k] is not None)
+    log(f'Valorisation : PER {n(0)}/{len(syms)}, PER attendu {n(1)}, cours/actif net {n(2)}, rendement {n(3)}')
+    return {'asOf': today.isoformat(), 'src': 'Yahoo Finance', 'q': out}
+
+
 def daily(yf):
     now = datetime.datetime.now(PARIS)
     today = now.date()
@@ -382,6 +410,7 @@ def daily(yf):
                 l2 = long_series(b2, ldates)
         except RuntimeError as e:
             log(f'::warning::{i2["n"]} indisponible : {e}')
+    data['val'] = valuations(yf, [m['s'] for m in UNIVERSE['stocks'] if m.get('g') != 'etf'], old, today)
     write_json('history.json', data)
     log(f'Historique : {len(dates)} séances, {dates[0]} -> {dates[-1]}, {len(stocks)} valeurs')
     if do_long and len(ldates) > 1000 and len(lser) >= 0.75 * sum(m.get('g') != 'etf' or bool(m.get('lev')) for m in UNIVERSE['stocks']):

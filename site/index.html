@@ -475,7 +475,7 @@ async function loadHistory() {
   const r = await fetch('data/history.json', {cache: 'no-cache'});
   if (!r.ok) throw new Error('history ' + r.status);
   const h = await r.json();
-  S.hist = h; S.list = h.stocks; S.STK = {};
+  S.hist = h; S.list = h.stocks; S.STK = {}; S.val = (h.val && h.val.q) || {}; S.valAsOf = h.val ? h.val.asOf : null;
   for (const st of h.stocks) S.STK[st.s] = st;
 }
 function buildMarket() {
@@ -726,7 +726,7 @@ const BOT_KINDS = {
   mom: {n: 'Momentum', s: 'Les plus fortes hausses sur 12 mois, en tendance', freq: 'w', rec: true,
     d: 'Classe les grandes valeurs selon leur hausse sur 12 mois (sans le dernier mois), rapportée à leur volatilité, et garde les meilleures. Achat seulement au-dessus de la MM200 et parmi les premières du classement ; revente quand la valeur sort largement du classement ou passe nettement sous sa MM200. Aucun nouvel achat quand l’indice est sous sa MM200.'},
   decote: {n: 'Décote moindres carrés', s: 'Sous leur droite de tendance, en tendance haussière', freq: 'w',
-    d: 'Trace pour chaque valeur la droite des moindres carrés de ses cours sur la période de l’onglet Signaux (1 an par défaut). Achète celles qui sont au moins un écart-type sous leur droite alors que la tendance est haussière et régulière (pente positive, R² d’au moins 0,3), les plus décotées d’abord. Revend quand le cours revient sur sa droite (décote résorbée), ou si la tendance casse : plus de 3 écarts-types sous la droite, ou pente devenue négative.'},
+    d: 'Trace pour chaque valeur la droite des moindres carrés de ses cours sur la période de l’onglet Signaux (1 an par défaut). Achète celles qui sont au moins un écart-type sous leur droite alors que la tendance est haussière et régulière (pente positive, R² d’au moins 0,3), les plus décotées d’abord. Revend quand le cours revient sur sa droite (décote résorbée), ou si la tendance casse : plus de 3 écarts-types sous la droite, ou pente devenue négative. Le PER et le rendement des valeurs choisies sont affichés à titre indicatif : faute d’historique, ils n’entrent pas dans les décisions.'},
   trend: {n: 'Tendance', s: 'MM50 au-dessus de la MM200', freq: 'w',
     d: 'Achète les valeurs dont la MM50 est au-dessus de la MM200 et le cours au-dessus de la MM200, les plus fortes sur 6 mois d’abord. Revend quand le cours passe nettement sous la MM200 ou que la MM50 repasse dessous.'},
   lowvol: {n: 'Défensive', s: 'Les moins volatiles, en tendance', freq: 'm',
@@ -750,6 +750,20 @@ function bReg(c, i, L) { /* droite des moindres carrés (log des cours) sur L s�
   return {z: sd > 0 ? e / sd : 0, dev: Math.exp(e) - 1, g: Math.exp(b * 252) - 1, r2: sst > 0 ? 1 - sse / sst : 0};
 }
 const DECOTE = {buy: -1, back: 0, stop: -3, r2: 0.3};
+/* Valorisation (Yahoo, une fois par jour) : PER 12 mois, PER attendu, cours / actif net, rendement, capitalisation en Md€. Indicative : pas d'historique. */
+const valOf = sym => { const v = S.val && S.val[sym]; return Array.isArray(v) ? {pe: v[0], fpe: v[1], pb: v[2], dy: v[3], mc: v[4]} : null; };
+const valoTxt = sym => { const v = valOf(sym); if (!v) return ''; const p = []; if (v.pe) p.push('PER ' + dec(v.pe, 1)); else if (v.fpe) p.push('PER attendu ' + dec(v.fpe, 1)); if (v.dy) p.push('rendement ' + pct(v.dy, 1).replace('+', '')); return p.join(', '); };
+function valStats(sym) {
+  const v = valOf(sym); if (!v) return ''; const c = (l, x) => x ? `<div><span>${l}</span><b>${x}</b></div>` : '';
+  return c('PER (12 mois)', v.pe && esc(dec(v.pe, 1))) + c('PER attendu', v.fpe && esc(dec(v.fpe, 1))) + c('Cours / actif net', v.pb && esc(dec(v.pb, 2)))
+    + c('Rendement', v.dy && esc(pct(v.dy, 1).replace('+', ''))) + c('Capitalisation', v.mc && esc(dec(v.mc, v.mc < 10 ? 1 : 0)) + '&nbsp;Md€')
+    + c('Valorisation', S.valAsOf && 'Yahoo, ' + esc(dS(S.valAsOf)));
+}
+function decoteCands(uni) { /* valeurs qui remplissent aujourd'hui les conditions d'achat du robot Décote, les plus décotées d'abord */
+  const M = S.mkt; if (!M) return {d: null, list: []}; const i = M.dates.length - 1 - (M.asOf.final ? 0 : 1); const L = S.settings.method.look, P = DECOTE; const out = [];
+  for (const s of botUniverse(uni)) { const c = M.closes[s]; if (!c) continue; const r = bReg(c, i, L); if (r && r.g > 0 && r.r2 >= P.r2 && r.z <= P.buy && r.z >= P.stop) out.push({s, ...r}); }
+  return {d: M.dates[i], list: out.sort((a, b) => a.z - b.z)};
+}
 function bScore(c, i) { /* score de l'onglet Signaux à la date i */
   const P = S.settings.method; const L = P.look; if (i + 1 < Math.max(L, P.maL + 21) || !(c[i - L + 1] > 0)) return null;
   let sx = 0, sy = 0, sxx = 0, sxy = 0; const s0 = i - L + 1;
@@ -781,7 +795,7 @@ const BOT_STRATS = {
       else if (e.z < P.stop) { sells.push(s); why[s] = `tendance cassée : ${zf(e.z)} sous sa droite`; }
       else if (e.g <= 0) { sells.push(s); why[s] = 'pente de la tendance devenue négative'; } }
     sc.sort((a, b) => a.z - b.z); const room = n - (held.size - sells.length); const buys = [];
-    for (const e of sc) { if (buys.length >= room) break; if (held.has(e.s)) continue; buys.push(e.s); why[e.s] = `${pct(-e.dev, 1).replace('+', '')} sous sa droite des moindres carrés (${zf(e.z)}), tendance ${pct(e.g, 0)} par an`; }
+    for (const e of sc) { if (buys.length >= room) break; if (held.has(e.s)) continue; buys.push(e.s); const vt = valoTxt(e.s); why[e.s] = `${pct(-e.dev, 1).replace('+', '')} sous sa droite des moindres carrés (${zf(e.z)}), tendance ${pct(e.g, 0)} par an${vt ? ' · ' + vt : ''}`; }
     return {sells, buys, why, on: true};
   },
   trend({i, C, syms, held, n}) {
@@ -1000,7 +1014,7 @@ function botRunIntra(pf) { /* intraday : chaque séance terminée est rejouée b
 function botLastFinal() { const M = S.mkt; return M.asOf.final ? M.dates[M.dates.length - 1] : M.dates[M.dates.length - 2]; }
 
 /* ============================== persistance (sur l'appareil) + copies automatiques + sauvegardes ============================== */
-const APP_VERSION = '3.0 du 01/12/2026 09:17';
+const APP_VERSION = '3.0 du 01/12/2026 21:22';
 const LS = {
   ok: true,
   get(k) { try { return JSON.parse(localStorage.getItem('peasim.v1.' + k)); } catch (e) { return null; } },
@@ -1462,7 +1476,7 @@ SHEETS.stock = ({sym}) => {
       <div><span>Pente (moindres carrés)</span><b>${esc(pct(a.reg.g, 1))} / an</b></div><div><span>Qualité R²</span><b>${dec(a.reg.r2)}</b></div>
       <div><span>MM${P.maS}</span><b>${esc(pxf(a.msNow, st))}</b></div><div><span>MM${P.maL}</span><b>${esc(pxf(a.mlNow, st))}</b></div>
       <div><span>Plus haut 1 an</span><b>${esc(pxf(a.hi, st))}</b></div><div><span>Plus bas 1 an</span><b>${esc(pxf(a.lo, st))}</b></div>
-      <div><span>Volatilité 1 an</span><b>${esc(pct(a.vol, 1).replace('+', ''))}</b></div><div><span>Variation 3 mois</span><b class="${cls(a.chg3m)}">${esc(pct(a.chg3m, 1))}</b></div>
+      <div><span>Volatilité 1 an</span><b>${esc(pct(a.vol, 1).replace('+', ''))}</b></div><div><span>Variation 3 mois</span><b class="${cls(a.chg3m)}">${esc(pct(a.chg3m, 1))}</b></div>${valStats(sym)}
     </div>
     ${row ? `<div class="card"><h2>Ma position <small>${esc(pf.name)}</small></h2><div class="kv"><span>Quantité</span><span>${row.qty}</span><span>Prix de revient unitaire</span><span>${esc(pxf(row.pru, st))}</span><span>Valeur</span><span>${esc(eur(row.val))}</span><span>Plus-value latente</span><span class="${cls(row.lat)}">${esc(eurS(row.lat))} (${esc(pct(row.latP))})</span></div><p class="note">PRU = prix moyen pondéré, courtage et TTF d'achat inclus.</p></div>` : ''}`;
   const canSell = row && row.qty > 0;
@@ -1711,13 +1725,18 @@ SHEETS.robot = ({view} = {}) => {
       <div class="card"><h2>Comparer les stratégies</h2><table class="cmp"><thead><tr><th></th><th>Par an</th><th>Perte max</th><th>Ordres / sem.</th></tr></thead><tbody>${rows}</tbody></table>
       <p class="note">${o.uni === 'cac' ? 'CAC 40' : 'CAC 40 + Europe'}, ${o.n} lignes, ${esc(eur(cap, 0))}, grille Saxo Classic${o.promo ? ' avec l’offre 0 €' : ''}.</p></div>`;
   }
+  let cands = '';
+  if (o.kind === 'decote' && S.mkt) { const C = decoteCands(o.uni);
+    const rows = C.list.map(e => { const st = S.STK[e.s]; const v = valOf(e.s) || {}; return `<button class="row" data-act="stock" data-sym="${esc(e.s)}">${tkB(st)}<span class="row-m"><b>${esc(st.n)}</b><small>${esc(pct(-e.dev, 1).replace('+', ''))} sous sa droite · tendance ${esc(pct(e.g, 0))} par an</small></span><span class="row-r num"><b>${v.pe ? 'PER ' + esc(dec(v.pe, 1)) : v.fpe ? 'PER att. ' + esc(dec(v.fpe, 1)) : 'PER —'}</b><small>${v.dy ? 'rendement ' + esc(pct(v.dy, 1).replace('+', '')) : '&nbsp;'}</small></span></button>`; }).join('');
+    cands = `<div class="card"><h2>Candidates aujourd'hui <small>clôture du ${esc(dS(C.d))}</small></h2>${rows || '<p class="empty">Aucune valeur ne remplit les conditions aujourd’hui.</p>'}
+      <p class="note">Le robot achète d'abord les plus décotées, dans la limite de ${o.n} lignes. PER et rendement : Yahoo Finance${S.valAsOf ? ', au ' + esc(dS(S.valAsOf)) : ''}. Ils sont indicatifs : Yahoo ne fournit pas leur historique, ils n'entrent donc ni dans les décisions ni dans la simulation.</p></div>`; }
   const body = `${view ? '' : botModeSeg()}<p class="muted" style="margin:0 0 12px;font-size:15px">Le robot gère un portefeuille fictif : grandes valeurs uniquement, sans levier. Il décide à la clôture du dernier jour de la semaine (ou du mois) et ses ordres au marché s'exécutent à l'ouverture suivante, avec le courtage et les taxes de Saxo.</p>
     <div class="fld"><span class="fl">Stratégie</span>${opts}<p class="help">${esc(K.d)}</p></div>
     <div class="fld"><span class="fl">Valeurs</span><div class="seg" style="margin:0"><button data-act="botU" data-k="cac" aria-pressed="${o.uni === 'cac'}">CAC 40</button><button data-act="botU" data-k="all" aria-pressed="${o.uni === 'all'}">CAC 40 + Europe</button></div></div>
     <div class="fld"><span class="fl">Nombre de lignes</span><div class="seg" style="margin:0">${BOT_N.map(n => `<button data-act="botN" data-k="${n}" aria-pressed="${o.n === n}">${n}</button>`).join('')}</div></div>
     <div class="fld"><label for="bot-cap">Capital de départ</label><div class="inp"><input id="bot-cap" data-bot="cap" inputmode="decimal" value="${esc(o.cap)}"><span class="u">€</span></div></div>
     <label class="tgl"><span>Offre 0 € de courtage<small>Si votre PEA en bénéficie (65 actions de l'offre suivies ici)</small></span><input type="checkbox" class="sw" data-bot="promo" ${o.promo ? 'checked' : ''}></label>
-    ${sim}
+    ${cands}${sim}
     <div class="card"><h2>Pourquoi ces règles</h2><ul class="why2">
       <li>Le momentum (garder les plus fortes hausses des 12 derniers mois) est l'un des effets les plus documentés, en Europe comme aux États-Unis ; sa version « acheteuse seulement » sur grandes valeurs résiste mieux aux frais.</li>
       <li>Acheter seulement les toutes premières du classement mais garder une valeur tant qu'elle reste dans le double du classement est la façon la plus efficace connue de réduire les frais de rotation.</li>
@@ -2051,7 +2070,7 @@ setInterval(() => { if (S.hist && !document.hidden) loadLive(false); }, 3 * 60 *
 setInterval(() => { if (S.mkt && !document.hidden) { processAll(); renderTabs(); } }, 5 * 60 * 1000);
 
 /* ============================== démarrage ============================== */
-if (location.hostname === '127.0.0.1') window.__t = {S, buildMarket, processAll, render, compute, valuation, importData, backupText, snapshot, snapList, restoreSnap, costs, marketState, isTradingDay, taxOf, initLocal, botBacktest, botStats, botData, botBench, BOT_STRATS, BOT_KINDS, botRun, botUniverse, intraBacktest, LEV_KINDS, levBench, intraData, botRunIntra, INTRA_STRATS, pcCAC, eur, pxf, pxv, dS, hmTxt, tsTxt, compactPf, robotCfg, DECOTE, bReg};
+if (location.hostname === '127.0.0.1') window.__t = {S, buildMarket, processAll, render, compute, valuation, importData, backupText, snapshot, snapList, restoreSnap, costs, marketState, isTradingDay, taxOf, initLocal, botBacktest, botStats, botData, botBench, BOT_STRATS, BOT_KINDS, botRun, botUniverse, intraBacktest, LEV_KINDS, levBench, intraData, botRunIntra, INTRA_STRATS, pcCAC, eur, pxf, pxv, dS, hmTxt, tsTxt, compactPf, robotCfg, DECOTE, bReg, decoteCands, valOf};
 (async () => {
   const k = Object.keys(HASH).find(x => HASH[x] === location.hash.slice(1)); if (k) S.view = k;
   render();

@@ -35,6 +35,8 @@ Un portefeuille peut être confié à un robot : **Signaux → Robot de trading*
 | Défensive | parmi les N moins volatiles sur un an, cours au-dessus de la MM200 | hors des 2N moins volatiles, ou cours sous 97 % de la MM200 | mensuel |
 | Score du simulateur | score de l'onglet Signaux ≥ +25, pente positive, cours au-dessus de la MM200 | score ≤ −25, ou cours sous 98 % de la MM200 | hebdomadaire |
 
+Pour la stratégie Décote, la fiche du robot liste les candidates du jour avec leur PER et leur rendement (Yahoo Finance, relevés chaque soir), repris aussi dans les raisons d'achat : ces chiffres de valorisation sont indicatifs, car Yahoo ne fournit pas leur historique ; ils n'entrent donc ni dans les décisions ni dans les simulations.
+
 Achat seulement en tête de classement mais conservation tant que la valeur reste dans le double du classement : c'est la technique la plus efficace pour limiter les frais de rotation (Novy-Marx et Velikov, 2016). Limites de la simulation : les valeurs testées sont les grandes capitalisations d'aujourd'hui (biais du survivant), les dividendes ne sont pas comptés et l'exécution est simulée au cours de clôture du lendemain de la décision. Ce n'est pas un conseil en investissement.
 
 ### Robot n° 2 : levier et intraday
@@ -113,7 +115,7 @@ Achat fort ≥ +60, achat ≥ +25, alléger ≤ −25, vente ≤ −60. Ce sont 
 
 - Source : Yahoo Finance, cours différés d'environ 15 minutes.
 - `.github/workflows/cours.yml` : un relevé toutes les 15 minutes pendant la séance (du lundi au vendredi), l'historique de clôture chaque soir, puis la publication du site sur GitHub Pages.
-- `scripts/update_prices.py` : le relevé (et, chaque semaine, `data/long.json` pour la simulation du robot). En séance, une seule requête groupée pour toutes les valeurs ; une valeur momentanément indisponible garde ses anciennes données au lieu de bloquer la mise à jour.
+- `scripts/update_prices.py` : le relevé (et, chaque semaine, `data/long.json` pour la simulation du robot). Chaque soir, il ajoute aussi à l'historique la valorisation de chaque action (PER sur 12 mois et attendu, cours / actif net, rendement, capitalisation), affichée dans la fiche de chaque valeur. En séance, une seule requête groupée pour toutes les valeurs ; une valeur momentanément indisponible garde ses anciennes données au lieu de bloquer la mise à jour.
 - `scripts/universe.json` : la liste des valeurs suivies et leurs caractéristiques.
 - L'app relit le dernier relevé publié toutes les 3 minutes quand elle est ouverte, à chaque retour dans l'app et avec le bouton ↻ de l'onglet Marché.
 
